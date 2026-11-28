@@ -1,0 +1,260 @@
+name: Honk Gateway Release
+
+on:
+  push:
+    branches:
+      - honk-gateway
+    tags:
+      - "honk-gateway-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v, e.g. 0.1.0-beta.7)"
+        required: false
+        default: "0.1.0-beta.7"
+      create_release:
+        description: "Publish GitHub Release for this build"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine build version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#honk-gateway-v}"
+            VER="${VER#v}"
+            DO_RELEASE="true"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            TAG="honk-gateway-v${VER}"
+            DO_RELEASE="${{ inputs.create_release }}"
+          else
+            VER="0.1.0-beta.7-dev.${GITHUB_SHA::7}"
+            TAG=""
+            DO_RELEASE="false"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "do_release=${DO_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Build version: ${VER} (tag=${TAG:-none}, release=${DO_RELEASE})"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: honk-panel/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: honkd/go.mod
+
+      - name: Build honk-panel and sync embedded webui
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd honk-panel
+          npm ci
+          npm run build
+          cd ..
+          rm -rf honkd/internal/webui/dist
+          mkdir -p honkd/internal/webui/dist
+          cp -r honk-panel/dist/* honkd/internal/webui/dist/
+
+      - name: Run honkd unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd honkd
+          go test -v ./...
+
+      - name: Stage embedded runtime bundle (amd64 + arm64 + common)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import gzip
+          import io
+          import json
+          import os
+          import shutil
+          import tarfile
+          import urllib.request
+          import zipfile
+
+          token = os.environ.get("GH_TOKEN", "")
+          headers = {"User-Agent": "honk-gateway-ci"}
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          def fetch_bytes(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  return r.read()
+
+          def fetch_json(url):
+              return json.loads(fetch_bytes(url).decode("utf-8"))
+
+          def write_gz(raw_bytes, dest_gz):
+              os.makedirs(os.path.dirname(dest_gz), exist_ok=True)
+              with gzip.open(dest_gz, "wb", compresslevel=9) as f:
+                  f.write(raw_bytes)
+              print(f"  staged {dest_gz} ({os.path.getsize(dest_gz):,} bytes gz)")
+
+          def pick_asset(release, predicate, desc):
+              for a in release.get("assets", []):
+                  if predicate(a["name"]):
+                      return a["name"], a["browser_download_url"]
+              raise RuntimeError(f"Asset not found for {desc}")
+
+          assets_root = os.path.join("honkd", "internal", "bundle", "assets")
+          for d in ("amd64", "arm64", "common"):
+              os.makedirs(os.path.join(assets_root, d), exist_ok=True)
+
+          # 1. Static tiny assets committed in repo (pkt-qos.nft.gz, quic-reject.nft.gz, tcpfit.gz)
+          static_dir = os.path.join("honkd", "bundle-static")
+          for fn in sorted(os.listdir(static_dir)):
+              if fn.endswith(".gz"):
+                  src = os.path.join(static_dir, fn)
+                  dst = os.path.join(assets_root, "common", fn)
+                  shutil.copy2(src, dst)
+                  print(f"  copied {dst} ({os.path.getsize(dst):,} bytes gz)")
+
+          # 2. honk-core (daeuniverse/honk latest non-draft release, musl-full)
+          honk_rels = fetch_json("https://api.github.com/repos/daeuniverse/honk/releases?per_page=10")
+          honk_rel = next(r for r in honk_rels if not r.get("draft"))
+          print(f"==> honk-core: {honk_rel['tag_name']}")
+          for arch, triple in (("amd64", "x86_64-unknown-linux-musl-full.tar.gz"),
+                               ("arm64", "aarch64-unknown-linux-musl-full.tar.gz")):
+              name, url = pick_asset(honk_rel, lambda n, t=triple: n.endswith(t), f"honk-core {arch}")
+              raw_tgz = fetch_bytes(url)
+              with tarfile.open(fileobj=io.BytesIO(raw_tgz), mode="r:gz") as tf:
+                  member = next(
+                      m for m in tf.getmembers()
+                      if m.isfile() and os.path.basename(m.name) in ("honk-core", "honk")
+                  )
+                  bin_bytes = tf.extractfile(member).read()
+              write_gz(bin_bytes, os.path.join(assets_root, arch, "honk-core.gz"))
+
+          # 3. mosdns (IrineSistiana/mosdns latest release)
+          mos_rel = fetch_json("https://api.github.com/repos/IrineSistiana/mosdns/releases/latest")
+          print(f"==> mosdns: {mos_rel['tag_name']}")
+          for arch in ("amd64", "arm64"):
+              target = f"mosdns-linux-{arch}.zip"
+              _, url = pick_asset(mos_rel, lambda n, t=target: n == t, f"mosdns {arch}")
+              raw_zip = fetch_bytes(url)
+              with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                  member = next(m for m in zf.namelist() if os.path.basename(m) == "mosdns")
+                  bin_bytes = zf.read(member)
+              write_gz(bin_bytes, os.path.join(assets_root, arch, "mosdns.gz"))
+
+          # 4. nexttrace (nxtrace/NTrace-core latest release)
+          nt_rel = fetch_json("https://api.github.com/repos/nxtrace/NTrace-core/releases/latest")
+          print(f"==> nexttrace: {nt_rel['tag_name']}")
+          for arch in ("amd64", "arm64"):
+              target = f"nexttrace_linux_{arch}"
+              _, url = pick_asset(nt_rel, lambda n, t=target: n == t, f"nexttrace {arch}")
+              write_gz(fetch_bytes(url), os.path.join(assets_root, arch, "nexttrace.gz"))
+
+          # 5. GeoData (Loyalsoldier/v2ray-rules-dat latest release)
+          geo_rel = fetch_json("https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest")
+          print(f"==> geodata: {geo_rel['tag_name']}")
+          for fn in ("geoip.dat", "geosite.dat"):
+              _, url = pick_asset(geo_rel, lambda n, t=fn: n == t, fn)
+              write_gz(fetch_bytes(url), os.path.join(assets_root, "common", f"{fn}.gz"))
+          PYEOF
+
+      - name: Cross-compile honkd binaries (linux/amd64 + linux/arm64) and package tarballs
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X honkd/internal/version.Version=${VER} -X honkd/internal/version.Commit=${COMMIT} -X honkd/internal/version.BuildTime=${BUILD_TIME}"
+
+          OUT_DIR="${PWD}/release-dist"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+
+          cd honkd
+          for ARCH in amd64 arm64; do
+            BIN="honkd-linux-${ARCH}"
+            echo "==> Building ${BIN} (v${VER}, embedbundle)"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" \
+              go build -trimpath -tags embedbundle -ldflags "${LDFLAGS}" \
+              -o "${OUT_DIR}/${BIN}" ./cmd/honkd
+            (cd "${OUT_DIR}" && sha256sum "${BIN}" > "${BIN}.sha256sum")
+          done
+
+          # Render install.sh with matching VERSION
+          sed -E "s/^VERSION=\".*\"/VERSION=\"${VER}\"/" install.sh > "${OUT_DIR}/install.sh"
+          chmod +x "${OUT_DIR}/install.sh"
+
+          # Package architecture tarballs
+          for ARCH in amd64 arm64; do
+            STAGE="${OUT_DIR}/stage-${ARCH}"
+            mkdir -p "${STAGE}"
+            cp "${OUT_DIR}/honkd-linux-${ARCH}" "${STAGE}/"
+            cp "${OUT_DIR}/honkd-linux-${ARCH}.sha256sum" "${STAGE}/"
+            cp "${OUT_DIR}/install.sh" "${STAGE}/"
+            tar -czf "${OUT_DIR}/honk-gateway-v${VER}-linux-${ARCH}.tar.gz" -C "${STAGE}" .
+            rm -rf "${STAGE}"
+          done
+
+          (
+            cd "${OUT_DIR}"
+            sha256sum \
+              honkd-linux-amd64 \
+              honkd-linux-arm64 \
+              "honk-gateway-v${VER}-linux-amd64.tar.gz" \
+              "honk-gateway-v${VER}-linux-arm64.tar.gz" \
+              install.sh > SHA256SUMS
+          )
+
+          ls -lh "${OUT_DIR}"
+          cat "${OUT_DIR}/SHA256SUMS"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: honk-gateway-v${{ steps.meta.outputs.version }}
+          path: release-dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.do_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Honk Gateway v${{ steps.meta.outputs.version }}
+          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
+          generate_release_notes: true
+          files: |
+            release-dist/honkd-linux-amd64
+            release-dist/honkd-linux-amd64.sha256sum
+            release-dist/honkd-linux-arm64
+            release-dist/honkd-linux-arm64.sha256sum
+            release-dist/honk-gateway-v${{ steps.meta.outputs.version }}-linux-amd64.tar.gz
+            release-dist/honk-gateway-v${{ steps.meta.outputs.version }}-linux-arm64.tar.gz
+            release-dist/install.sh
+            release-dist/SHA256SUMS
