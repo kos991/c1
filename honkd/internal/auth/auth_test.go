@@ -3,8 +3,10 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,5 +162,48 @@ func TestMiddlewareMissingToken(t *testing.T) {
 	}
 	if payload.Error.Code != "unauthorized" || payload.Error.Message != "missing bearer token" {
 		t.Fatalf("unexpected error payload: %+v", payload)
+	}
+}
+
+func TestVerifySingleflightAndBoundedEviction(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	v := NewVerifier(upstream.URL, 10*time.Second)
+
+	// 16 concurrent Verify calls for the same uncached token should share 1 upstream probe.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !v.Verify(context.Background(), "shared-concurrent-tok") {
+				t.Errorf("expected Verify to succeed")
+			}
+		}()
+	}
+	wg.Wait()
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected singleflight to collapse 16 concurrent probes into 1, got %d", got)
+	}
+
+	// Fill cache beyond maxCacheEntries and verify it evicts only 1 entry instead of wiping all.
+	for i := 0; i < maxCacheEntries+5; i++ {
+		tok := fmt.Sprintf("tok-%d", i)
+		v.mu.Lock()
+		v.putCacheLocked([32]byte{byte(i), byte(i >> 8)}, time.Now().Add(time.Duration(i)*time.Millisecond))
+		v.mu.Unlock()
+		_ = tok
+	}
+	v.mu.RLock()
+	cacheLen := len(v.cache)
+	v.mu.RUnlock()
+	if cacheLen != maxCacheEntries {
+		t.Fatalf("expected cache size to remain bounded at %d without full wipe, got %d", maxCacheEntries, cacheLen)
 	}
 }

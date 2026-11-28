@@ -182,6 +182,11 @@ func Restore(archivePath, dstDir string) (*RestoreResult, error) {
 		return nil, fmt.Errorf("resolve target directory: %w", err)
 	}
 
+	// Reject restoring into a symlink target directory.
+	if info, lerr := os.Lstat(absDst); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("target directory %q must not be a symlink", absDst)
+	}
+
 	// Pass 1: validate the entire archive before touching disk.
 	if err := validateArchive(archivePath); err != nil {
 		return nil, fmt.Errorf("invalid backup archive: %w", err)
@@ -193,23 +198,41 @@ func Restore(archivePath, dstDir string) (*RestoreResult, error) {
 	}
 
 	// Take a pre-restore snapshot if dstDir already exists and is non-empty.
-	if entries, err := os.ReadDir(absDst); err == nil && len(entries) > 0 {
-		stamp := time.Now().UTC().Format("20060102-150405")
-		snapshotPath := filepath.Join(
-			filepath.Dir(absDst),
-			fmt.Sprintf("%s.pre-restore-%s.tar.gz", filepath.Base(absDst), stamp),
-		)
-		if _, err := Create(absDst, snapshotPath); err != nil {
-			return nil, fmt.Errorf("create pre-restore snapshot: %w", err)
+	dstExists := false
+	if _, serr := os.Lstat(absDst); serr == nil {
+		dstExists = true
+		if entries, err := os.ReadDir(absDst); err == nil && len(entries) > 0 {
+			stamp := time.Now().UTC().Format("20060102-150405")
+			snapshotPath := filepath.Join(
+				filepath.Dir(absDst),
+				fmt.Sprintf("%s.pre-restore-%s.tar.gz", filepath.Base(absDst), stamp),
+			)
+			if _, err := Create(absDst, snapshotPath); err != nil {
+				return nil, fmt.Errorf("create pre-restore snapshot: %w", err)
+			}
+			res.SnapshotPath = snapshotPath
 		}
-		res.SnapshotPath = snapshotPath
 	}
 
-	if err := os.MkdirAll(absDst, 0o755); err != nil {
-		return res, fmt.Errorf("create target directory: %w", err)
+	parentDir := filepath.Dir(absDst)
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return res, fmt.Errorf("create parent directory: %w", err)
 	}
 
-	// Pass 2: extract validated entries safely.
+	// Pass 2: extract validated entries into a clean staging directory so
+	// mid-stream errors never corrupt absDst and pre-existing symlinks or stale
+	// files in absDst cannot be followed or left behind.
+	stageDir, err := os.MkdirTemp(parentDir, ".honk-restore-stage-*")
+	if err != nil {
+		return res, fmt.Errorf("create restore staging directory: %w", err)
+	}
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return res, err
@@ -242,8 +265,8 @@ func Restore(archivePath, dstDir string) (*RestoreResult, error) {
 			continue
 		}
 
-		targetPath := filepath.Join(absDst, filepath.FromSlash(rel))
-		if !isWithinDir(absDst, targetPath) {
+		targetPath := filepath.Join(stageDir, filepath.FromSlash(rel))
+		if !isWithinDir(stageDir, targetPath) {
 			return res, fmt.Errorf("archive entry %q escapes target directory", hdr.Name)
 		}
 
@@ -290,7 +313,33 @@ func Restore(archivePath, dstDir string) (*RestoreResult, error) {
 		}
 	}
 
+	// Atomically swap staging directory into absDst.
+	if err := swapDir(stageDir, absDst, dstExists); err != nil {
+		return res, fmt.Errorf("replace target directory: %w", err)
+	}
+	cleanupStage = false
+
 	return res, nil
+}
+
+func swapDir(stageDir, absDst string, dstExists bool) error {
+	if !dstExists {
+		return os.Rename(stageDir, absDst)
+	}
+	backupDir := filepath.Join(
+		filepath.Dir(absDst),
+		fmt.Sprintf(".%s.restore-old-%d", filepath.Base(absDst), time.Now().UnixNano()),
+	)
+	if err := os.Rename(absDst, backupDir); err != nil {
+		return err
+	}
+	if err := os.Rename(stageDir, absDst); err != nil {
+		// Best-effort rollback to keep original directory intact.
+		_ = os.Rename(backupDir, absDst)
+		return err
+	}
+	_ = os.RemoveAll(backupDir)
+	return nil
 }
 
 func validateArchive(archivePath string) error {

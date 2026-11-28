@@ -139,11 +139,52 @@ func NewWithOptions(upstream string, opts Options) (http.Handler, error) {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if nodeID, ok := parseDeleteNodeID(r.Method, r.URL.Path); ok {
-			cleanupRoutingBeforeNodeDelete(r.Context(), target, helperClient, r, nodeID, logger)
+		var rollback func()
+		if nodeID, ok := parseDeleteNodeID(r.Method, r.URL.EscapedPath()); ok {
+			rollback = cleanupRoutingBeforeNodeDelete(r.Context(), target, helperClient, r, nodeID, logger)
 		}
-		rp.ServeHTTP(w, r)
+		if rollback == nil {
+			rp.ServeHTTP(w, r)
+			return
+		}
+		cw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+		rp.ServeHTTP(cw, r)
+		if cw.status < 200 || cw.status >= 300 {
+			rollback()
+		}
 	}), nil
+}
+
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.status = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusCaptureWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusCaptureWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func extractBearerToken(r *http.Request) string {

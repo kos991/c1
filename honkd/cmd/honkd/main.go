@@ -198,6 +198,8 @@ func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName strin
 		return nil, nil, nil, fmt.Errorf("init webui: %w", err)
 	}
 
+	verifier := auth.NewVerifier(upstream, 10*time.Second)
+
 	var (
 		tokenMu     sync.RWMutex
 		latestToken string
@@ -205,6 +207,14 @@ func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName strin
 	apiProxy, err := proxy.NewWithOptions(upstream, proxy.Options{
 		Logger: logger,
 		OnAuthToken: func(tok string) {
+			// Verify the token against an authenticated upstream endpoint before
+			// updating latestToken so forged tokens sent to public 2xx endpoints
+			// cannot poison background health checks.
+			vctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if !verifier.Verify(vctx, tok) {
+				return
+			}
 			tokenMu.Lock()
 			latestToken = tok
 			tokenMu.Unlock()
@@ -216,7 +226,6 @@ func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName strin
 	mux.Handle("/api", apiProxy)
 	mux.Handle("/api/", apiProxy)
 
-	verifier := auth.NewVerifier(upstream, 10*time.Second)
 	svcMgr := service.NewManager(serviceName)
 	mosdnsMgr := mosdns.NewManager(mosdns.ManagerOptions{
 		ConfigDir:       configDir,

@@ -35,13 +35,17 @@ func TestBackupAndRestoreRoundTrip(t *testing.T) {
 		t.Fatalf("expected %d archived files, got %d", len(wantFiles), bres.Files)
 	}
 
-	// Restore into an existing non-empty directory to verify pre-restore snapshot.
+	// Restore into an existing non-empty directory to verify pre-restore snapshot
+	// and stale file cleanup.
 	dstParent := t.TempDir()
 	dstDir := filepath.Join(dstParent, "honk")
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dstDir, "config.dae"), []byte("old-config"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstDir, "stale.dae"), []byte("should-be-removed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -57,6 +61,9 @@ func TestBackupAndRestoreRoundTrip(t *testing.T) {
 	}
 	if _, err := os.Stat(rres.SnapshotPath); err != nil {
 		t.Fatalf("pre-restore snapshot file missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "stale.dae")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale.dae to be removed during atomic directory swap, got err=%v", err)
 	}
 
 	for rel, want := range wantFiles {

@@ -72,9 +72,14 @@ export function parseSubscriptionUserinfo(raw) {
   if (!raw || typeof raw !== 'string') return null
   const fields = {}
   for (const part of raw.split(';')) {
-    const [k, v] = part.split('=').map((s) => s?.trim())
-    if (k && v !== undefined && /^\d+$/.test(v)) {
-      fields[k.toLowerCase()] = Number(v)
+    const eqIdx = part.indexOf('=')
+    if (eqIdx < 0) continue
+    const k = part.slice(0, eqIdx).trim()
+    const v = part.slice(eqIdx + 1).trim()
+    if (!k || !v) continue
+    const num = Number(v)
+    if (Number.isFinite(num) && num >= 0) {
+      fields[k.toLowerCase()] = Math.floor(num)
     }
   }
   const upload = fields.upload ?? 0

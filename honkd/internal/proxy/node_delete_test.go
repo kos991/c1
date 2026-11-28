@@ -355,3 +355,78 @@ func TestProxyOnAuthTokenCallback(t *testing.T) {
 		t.Fatalf("expected valid token to be observed once, got %v", observed)
 	}
 }
+
+func TestParseDeleteNodeIDRejectsEncodedSlash(t *testing.T) {
+	if id, ok := parseDeleteNodeID(http.MethodDelete, "/api/v1/nodes/node_1"); !ok || id != "node_1" {
+		t.Fatalf("expected node_1, got (%q, %v)", id, ok)
+	}
+	if id, ok := parseDeleteNodeID(http.MethodDelete, "/api/v1/nodes/foo%2Fbar"); ok {
+		t.Fatalf("expected encoded slash to be rejected, got %q", id)
+	}
+	if id, ok := parseDeleteNodeID(http.MethodDelete, "/api/v1/nodes/foo%2fbar"); ok {
+		t.Fatalf("expected lowercase encoded slash to be rejected, got %q", id)
+	}
+}
+
+func TestRewriteRoutingQuotedMustAndRollbackOnFailedDelete(t *testing.T) {
+	// Verify quoted "nodeA(must)" is matched and rewritten cleanly.
+	quotedInput := "routing {\n    sip(192.168.1.9) -> \"nodeA(must)\"\n}\n"
+	got, changed := RewriteRoutingOutbound(quotedInput, "nodeA", "Proxy")
+	if !changed || !strings.Contains(got, "sip(192.168.1.9) -> Proxy(must)") {
+		t.Fatalf("expected quoted must rule to rewrite, got changed=%v:\n%s", changed, got)
+	}
+
+	// Verify routing config is rolled back if upstream DELETE returns 500.
+	initialRouting := "routing {\n    sip(192.168.1.10) -> nodeA\n    fallback: Proxy\n}\n"
+	var (
+		mu             sync.Mutex
+		currentRouting = initialRouting
+		putHistory     []string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/nodes":
+			_, _ = w.Write([]byte(`{"nodes":[{"id":"node_1","name":"nodeA"},{"id":"node_2","name":"node_1"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			mu.Lock()
+			c := currentRouting
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sources": []map[string]string{
+					{"id": "src_routing", "path": "config.d/30-routing.dae", "content": c},
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config/sources/src_routing":
+			var body struct{ Content string `json:"content"` }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			currentRouting = body.Content
+			putHistory = append(putHistory, body.Content)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/nodes/node_1":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	h, err := New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/nodes/node_1", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 from upstream DELETE, got %d", rec.Code)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(putHistory) != 2 {
+		t.Fatalf("expected 2 PUTs (rewrite + rollback), got %d", len(putHistory))
+	}
+	if currentRouting != initialRouting {
+		t.Fatalf("expected routing to be rolled back to initial:\ngot:\n%s\nwant:\n%s", currentRouting, initialRouting)
+	}
+}

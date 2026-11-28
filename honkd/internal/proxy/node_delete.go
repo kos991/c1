@@ -139,7 +139,7 @@ func rewriteRoutingLine(code, comment string, targets map[string]struct{}, fallb
 	if strings.HasPrefix(trimmed, "fallback:") {
 		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "fallback:"))
 		if _, match := targets[unquoteToken(rest)]; match {
-			return indent + "fallback: " + fallback + formatCommentSuffix(code, comment), true
+			return indent + "fallback: " + formatOutboundToken(fallback) + formatCommentSuffix(code, comment), true
 		}
 		return "", false
 	}
@@ -161,8 +161,13 @@ func rewriteRoutingLine(code, comment string, targets map[string]struct{}, fallb
 		must = true
 		outboundToken = strings.TrimSpace(strings.TrimSuffix(outboundToken, "(must)"))
 	}
+	unquoted := unquoteToken(outboundToken)
+	if !must && strings.HasSuffix(unquoted, "(must)") {
+		must = true
+		unquoted = strings.TrimSpace(strings.TrimSuffix(unquoted, "(must)"))
+	}
 
-	if _, match := targets[unquoteToken(outboundToken)]; !match {
+	if _, match := targets[unquoted]; !match {
 		return "", false
 	}
 
@@ -170,7 +175,16 @@ func rewriteRoutingLine(code, comment string, targets map[string]struct{}, fallb
 	if must {
 		mustStr = "(must)"
 	}
-	return lhs + " -> " + fallback + mustStr + formatCommentSuffix(code, comment), true
+	return lhs + " -> " + formatOutboundToken(fallback) + mustStr + formatCommentSuffix(code, comment), true
+}
+
+func formatOutboundToken(name string) string {
+	if isSafeIdent(name) {
+		return name
+	}
+	escaped := strings.ReplaceAll(name, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
+	return "'" + escaped + "'"
 }
 
 func formatCommentSuffix(code, comment string) string {
@@ -313,6 +327,9 @@ func leadingSpaces(s string) string {
 }
 
 // parseDeleteNodeID extracts the node ID from DELETE /api/v1/nodes/{id}.
+// reqPath should be the escaped request path (e.g. r.URL.EscapedPath()) so
+// percent-encoded slashes (%2F) cannot bypass single-segment validation and
+// IDs are not double-decoded.
 func parseDeleteNodeID(method, reqPath string) (string, bool) {
 	if method != http.MethodDelete {
 		return "", false
@@ -327,6 +344,9 @@ func parseDeleteNodeID(method, reqPath string) (string, bool) {
 	}
 	decoded, err := url.PathUnescape(rest)
 	if err != nil || strings.TrimSpace(decoded) == "" {
+		return "", false
+	}
+	if strings.Contains(decoded, "/") || strings.ContainsRune(decoded, '\x00') {
 		return "", false
 	}
 	return decoded, true
@@ -368,10 +388,17 @@ func bearerHeaderFromRequest(r *http.Request) string {
 	return ""
 }
 
+type routingBackup struct {
+	sourceID string
+	content  string
+}
+
 // cleanupRoutingBeforeNodeDelete inspects upstream nodes & config before a
 // proxied DELETE /api/v1/nodes/{id} and rewrites any routing rules referencing
-// the deleted node to DefaultFallbackOutbound ("Proxy"). It is strictly
-// best-effort so normal proxying is never disrupted.
+// the deleted node to DefaultFallbackOutbound ("Proxy"). If any config source
+// update fails midway, previously modified sources are rolled back immediately.
+// When one or more sources are rewritten, a rollback function is returned so
+// the caller can restore original routing if the subsequent DELETE fails.
 func cleanupRoutingBeforeNodeDelete(
 	ctx context.Context,
 	target *url.URL,
@@ -379,9 +406,9 @@ func cleanupRoutingBeforeNodeDelete(
 	incoming *http.Request,
 	nodeID string,
 	logger *logging.Logger,
-) {
+) func() {
 	if target == nil || client == nil || nodeID == "" {
-		return
+		return nil
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, nodeDeleteCleanupTimeout)
@@ -390,9 +417,15 @@ func cleanupRoutingBeforeNodeDelete(
 	baseURL := strings.TrimRight(target.String(), "/")
 	authHeader := bearerHeaderFromRequest(incoming)
 
-	candidates := collectDeletedNodeCandidates(cctx, baseURL, client, authHeader, nodeID)
+	candidates, nodesErr := collectDeletedNodeCandidates(cctx, baseURL, client, authHeader, nodeID)
+	if nodesErr != nil && logger != nil {
+		logger.Warn("proxy_node_delete_nodes_fetch_failed",
+			"node_id", nodeID,
+			"error", nodesErr.Error(),
+		)
+	}
 	if len(candidates) == 0 {
-		return
+		return nil
 	}
 
 	sources, err := fetchUpstreamConfigSources(cctx, baseURL, client, authHeader)
@@ -403,7 +436,28 @@ func cleanupRoutingBeforeNodeDelete(
 				"error", err.Error(),
 			)
 		}
-		return
+		return nil
+	}
+
+	var applied []routingBackup
+	rollbackSources := func(rbCtx context.Context, backups []routingBackup) {
+		for i := len(backups) - 1; i >= 0; i-- {
+			b := backups[i]
+			if rerr := putUpstreamConfigSource(rbCtx, baseURL, client, authHeader, b.sourceID, b.content); rerr != nil {
+				if logger != nil {
+					logger.Warn("proxy_node_delete_routing_rollback_failed",
+						"node_id", nodeID,
+						"source_id", b.sourceID,
+						"error", rerr.Error(),
+					)
+				}
+			} else if logger != nil {
+				logger.Info("proxy_node_delete_routing_rolled_back",
+					"node_id", nodeID,
+					"source_id", b.sourceID,
+				)
+			}
+		}
 	}
 
 	for _, src := range sources {
@@ -422,8 +476,14 @@ func cleanupRoutingBeforeNodeDelete(
 					"error", err.Error(),
 				)
 			}
-			continue
+			if len(applied) > 0 {
+				rbCtx, rbCancel := context.WithTimeout(context.Background(), nodeDeleteCleanupTimeout)
+				rollbackSources(rbCtx, applied)
+				rbCancel()
+			}
+			return nil
 		}
+		applied = append(applied, routingBackup{sourceID: src.ID, content: src.Content})
 		if logger != nil {
 			logger.Info("proxy_node_delete_routing_rewritten",
 				"node_id", nodeID,
@@ -431,6 +491,16 @@ func cleanupRoutingBeforeNodeDelete(
 				"fallback", DefaultFallbackOutbound,
 			)
 		}
+	}
+
+	if len(applied) == 0 {
+		return nil
+	}
+
+	return func() {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), nodeDeleteCleanupTimeout)
+		defer rbCancel()
+		rollbackSources(rbCtx, applied)
 	}
 }
 
@@ -446,7 +516,7 @@ func collectDeletedNodeCandidates(
 	client *http.Client,
 	authHeader string,
 	nodeID string,
-) []string {
+) ([]string, error) {
 	seen := make(map[string]struct{})
 	var out []string
 	add := func(s string) {
@@ -465,30 +535,56 @@ func collectDeletedNodeCandidates(
 	trimmedPrefix := strings.TrimPrefix(nodeID, "node:")
 	add(trimmedPrefix)
 
+	var fetchErr error
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/nodes", nil)
-	if err == nil {
+	if err != nil {
+		fetchErr = err
+	} else {
 		if authHeader != "" {
 			req.Header.Set("Authorization", authHeader)
 		}
 		req.Header.Set("Accept", "application/json")
 		resp, err := client.Do(req)
-		if err == nil {
+		if err != nil {
+			fetchErr = err
+		} else {
 			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
+			if resp.StatusCode != http.StatusOK {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				fetchErr = &upstreamStatusError{status: resp.StatusCode}
+			} else {
 				var payload struct {
 					Nodes []struct {
 						ID   string `json:"id"`
 						Name string `json:"name"`
 					} `json:"nodes"`
 				}
-				if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamReadBytes)).Decode(&payload); err == nil {
+				if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamReadBytes)).Decode(&payload); err != nil {
+					fetchErr = err
+				} else {
+					// Match by ID first so a node whose Name collides with another
+					// node's ID is never mistakenly included.
+					matchedByID := false
 					for _, n := range payload.Nodes {
-						if n.ID == nodeID || n.Name == nodeID || strings.TrimPrefix(n.ID, "node:") == trimmedPrefix {
+						if n.ID == nodeID || strings.TrimPrefix(n.ID, "node:") == trimmedPrefix {
+							matchedByID = true
 							add(n.Name)
 							add(n.ID)
 							add(strings.TrimPrefix(n.ID, "node:"))
 							if isSafeIdent(n.Name) {
 								add("G_" + n.Name)
+							}
+						}
+					}
+					if !matchedByID {
+						for _, n := range payload.Nodes {
+							if n.Name == nodeID {
+								add(n.Name)
+								add(n.ID)
+								add(strings.TrimPrefix(n.ID, "node:"))
+								if isSafeIdent(n.Name) {
+									add("G_" + n.Name)
+								}
 							}
 						}
 					}
@@ -500,7 +596,7 @@ func collectDeletedNodeCandidates(
 	if isSafeIdent(trimmedPrefix) {
 		add("G_" + trimmedPrefix)
 	}
-	return out
+	return out, fetchErr
 }
 
 func fetchUpstreamConfigSources(

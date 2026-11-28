@@ -72,6 +72,8 @@ jobs:
           set -euo pipefail
           cd honk-panel
           npm ci
+          npm test
+          npm run test:trace
           npm run build
           cd ..
           rm -rf honkd/internal/webui/dist
@@ -83,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           cd honkd
-          go test -v ./...
+          go test -race -cover ./...
 
       - name: Stage embedded runtime bundle (amd64 + arm64 + common)
         env:

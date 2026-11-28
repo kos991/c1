@@ -21,6 +21,11 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
+type verifyCall struct {
+	wg    sync.WaitGroup
+	valid bool
+}
+
 // Verifier validates bearer tokens against the upstream honk-core /api/v1/version
 // endpoint (with a /api/v1/status fallback on 404) using a short in-memory TTL cache.
 type Verifier struct {
@@ -28,8 +33,9 @@ type Verifier struct {
 	ttl      time.Duration
 	client   *http.Client
 
-	mu    sync.RWMutex
-	cache map[[32]byte]cacheEntry
+	mu       sync.RWMutex
+	cache    map[[32]byte]cacheEntry
+	inFlight map[[32]byte]*verifyCall
 }
 
 // NewVerifier creates a token verifier for the given upstream base URL.
@@ -43,6 +49,7 @@ func NewVerifier(upstream string, ttl time.Duration) *Verifier {
 		ttl:      ttl,
 		client:   &http.Client{Timeout: defaultTimeout},
 		cache:    make(map[[32]byte]cacheEntry),
+		inFlight: make(map[[32]byte]*verifyCall),
 	}
 }
 
@@ -84,6 +91,40 @@ func (v *Verifier) Verify(ctx context.Context, token string) bool {
 		return true
 	}
 
+	// Deduplicate concurrent upstream probes for the same token (singleflight).
+	v.mu.Lock()
+	if entry, ok := v.cache[key]; ok && now.Before(entry.expiresAt) {
+		v.mu.Unlock()
+		return true
+	}
+	if v.inFlight == nil {
+		v.inFlight = make(map[[32]byte]*verifyCall)
+	}
+	if call, active := v.inFlight[key]; active {
+		v.mu.Unlock()
+		call.wg.Wait()
+		return call.valid
+	}
+	call := &verifyCall{}
+	call.wg.Add(1)
+	v.inFlight[key] = call
+	v.mu.Unlock()
+
+	valid := v.probeUpstream(ctx, token)
+
+	v.mu.Lock()
+	if valid {
+		v.putCacheLocked(key, time.Now())
+	}
+	call.valid = valid
+	delete(v.inFlight, key)
+	v.mu.Unlock()
+	call.wg.Done()
+
+	return valid
+}
+
+func (v *Verifier) probeUpstream(ctx context.Context, token string) bool {
 	status, err := v.probeToken(ctx, "/api/v1/version", token)
 	if err != nil {
 		return false
@@ -94,26 +135,38 @@ func (v *Verifier) Verify(ctx context.Context, token string) bool {
 			return false
 		}
 	}
-	if status != http.StatusOK {
-		return false
-	}
+	return status == http.StatusOK
+}
 
-	v.mu.Lock()
-	if len(v.cache) >= maxCacheEntries {
+// putCacheLocked inserts key into v.cache while keeping it bounded without
+// wiping all active entries on overflow. Caller must hold v.mu.Lock().
+func (v *Verifier) putCacheLocked(key [32]byte, now time.Time) {
+	if _, exists := v.cache[key]; !exists && len(v.cache) >= maxCacheEntries {
 		for k, e := range v.cache {
 			if !now.Before(e.expiresAt) {
 				delete(v.cache, k)
 			}
 		}
-		// If still at capacity, reset map to stay bounded.
+		// Still at capacity: evict the single soonest-expiring entry.
 		if len(v.cache) >= maxCacheEntries {
-			v.cache = make(map[[32]byte]cacheEntry)
+			var (
+				oldestKey  [32]byte
+				oldestTime time.Time
+				found      bool
+			)
+			for k, e := range v.cache {
+				if !found || e.expiresAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = e.expiresAt
+					found = true
+				}
+			}
+			if found {
+				delete(v.cache, oldestKey)
+			}
 		}
 	}
 	v.cache[key] = cacheEntry{expiresAt: now.Add(v.ttl)}
-	v.mu.Unlock()
-
-	return true
 }
 
 func (v *Verifier) probeToken(ctx context.Context, path, token string) (int, error) {

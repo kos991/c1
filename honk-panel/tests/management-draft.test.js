@@ -59,6 +59,15 @@ test('Mistgate userinfo and placeholder node detection work accurately', () => {
   assert.equal(info.used, 5368709120)
   assert.equal(info.percent, 50)
   assert.equal(info.expireText, '2027-01-01')
+
+  // Decimal and scientific notation values should be parsed instead of silently dropped.
+  const sci = parseSubscriptionUserinfo('upload=1e6; download=2.5e6; total=1e7; expire=1798761600.5')
+  assert.equal(sci.upload, 1000000)
+  assert.equal(sci.download, 2500000)
+  assert.equal(sci.total, 10000000)
+  assert.equal(sci.used, 3500000)
+  assert.equal(sci.expireText, '2027-01-01')
+
   assert.equal(isMistgatePlaceholderNode('⚠️ 流量已用完 · 请续费'), true)
   assert.equal(isMistgatePlaceholderNode('Subscription ended'), true)
   assert.equal(isMistgatePlaceholderNode('🇭🇰 香港 · IPv6 · 经 RU'), false)

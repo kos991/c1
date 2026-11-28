@@ -353,6 +353,12 @@ func (m *Manager) cacheFiles() []CacheFileInfo {
 
 // Status returns the current status of the mosdns DNS engine.
 func (m *Manager) Status(ctx context.Context) Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.statusLocked(ctx)
+}
+
+func (m *Manager) statusLocked(ctx context.Context) Status {
 	installed := m.binaryInstalled()
 	version := ""
 	if installed {
@@ -464,99 +470,137 @@ func (m *Manager) Enable(ctx context.Context, override *Config) (Status, error) 
 
 	// 1. Ensure mosdns binary exists (extract from embedded bundle if needed).
 	if err := m.ensureBinary(); err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 
 	// 2. Load existing config or seed defaults from 40-dns.dae, merge override, validate & save.
 	cfg := m.LoadConfig()
 	if override != nil {
 		if err := validateNonNegativeOverride(*override); err != nil {
-			return m.Status(ctx), err
+			return m.statusLocked(ctx), err
 		}
 		cfg = MergeConfig(cfg, *override)
 	}
 	cfg, err := cfg.NormalizeAndValidate()
 	if err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 	if err := m.saveConfig(cfg); err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 
 	// 3. Ensure cache dir exists and write mosdns.yaml.
 	if err := os.MkdirAll(m.cacheDir(), 0o755); err != nil {
-		return m.Status(ctx), fmt.Errorf("create mosdns cache dir: %w", err)
+		return m.statusLocked(ctx), fmt.Errorf("create mosdns cache dir: %w", err)
 	}
 	yamlContent := RenderYAML(cfg, m.cacheDir())
 	if err := writeFileAtomic(m.yamlPath(), []byte(yamlContent), 0o644); err != nil {
-		return m.Status(ctx), fmt.Errorf("write mosdns.yaml: %w", err)
+		return m.statusLocked(ctx), fmt.Errorf("write mosdns.yaml: %w", err)
 	}
 
 	// 4. Write systemd unit, daemon-reload, and start/restart honk-mosdns.
 	if err := os.MkdirAll(m.systemdDir, 0o755); err != nil {
-		return m.Status(ctx), fmt.Errorf("create systemd dir: %w", err)
+		return m.statusLocked(ctx), fmt.Errorf("create systemd dir: %w", err)
 	}
 	unitContent := RenderSystemdUnit(m.binaryPath, m.yamlPath(), m.cacheDir())
 	if err := writeFileAtomic(m.unitPath(), []byte(unitContent), 0o644); err != nil {
-		return m.Status(ctx), fmt.Errorf("write systemd unit: %w", err)
+		return m.statusLocked(ctx), fmt.Errorf("write systemd unit: %w", err)
 	}
 	if _, err := m.runSystemctl(ctx, "daemon-reload"); err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
-	active, _ := m.queryServiceState(ctx)
-	if active {
+	wasActive, _ := m.queryServiceState(ctx)
+	if wasActive {
 		if _, err := m.runSystemctl(ctx, "enable", m.serviceUnit); err != nil {
-			return m.Status(ctx), err
+			return m.statusLocked(ctx), err
 		}
 		if _, err := m.runSystemctl(ctx, "restart", m.serviceUnit); err != nil {
-			return m.Status(ctx), err
+			return m.statusLocked(ctx), err
 		}
 	} else {
 		if _, err := m.runSystemctl(ctx, "enable", "--now", m.serviceUnit); err != nil {
-			return m.Status(ctx), err
+			return m.statusLocked(ctx), err
+		}
+	}
+
+	daePath := m.daeDNSPath()
+	backupPath := m.daeBackupPath()
+	var (
+		origExisted   bool
+		origBytes     []byte
+		daeMode       = os.FileMode(0o600)
+		backupCreated bool
+		daeWritten    bool
+		bypassWritten bool
+	)
+
+	rollback := func() {
+		if bypassWritten {
+			_ = m.removeRoutingBypass()
+		}
+		if daeWritten {
+			if origExisted {
+				_ = writeFileAtomic(daePath, origBytes, daeMode)
+			} else {
+				_ = os.Remove(daePath)
+			}
+		}
+		if backupCreated {
+			_ = os.Remove(backupPath)
+		}
+		if !wasActive {
+			_, _ = m.runSystemctl(ctx, "disable", "--now", m.serviceUnit)
 		}
 	}
 
 	// 5. Backup 40-dns.dae -> 40-dns.dae.pre-mosdns if backup doesn't exist and not already linked.
-	daePath := m.daeDNSPath()
-	backupPath := m.daeBackupPath()
-	origBytes, readErr := os.ReadFile(daePath)
+	var readErr error
+	origBytes, readErr = os.ReadFile(daePath)
 	origContent := ""
-	daeMode := os.FileMode(0o600)
 	if readErr == nil {
+		origExisted = true
 		origContent = string(origBytes)
 		if info, serr := os.Stat(daePath); serr == nil {
 			daeMode = info.Mode().Perm()
 		}
 		if _, berr := os.Stat(backupPath); os.IsNotExist(berr) && !IsLinkedContent(origContent) {
 			if err := writeFileAtomic(backupPath, origBytes, daeMode); err != nil {
-				return m.Status(ctx), fmt.Errorf("backup 40-dns.dae: %w", err)
+				rollback()
+				return m.statusLocked(ctx), fmt.Errorf("backup 40-dns.dae: %w", err)
 			}
+			backupCreated = true
 		}
 	} else if !os.IsNotExist(readErr) {
-		return m.Status(ctx), fmt.Errorf("read 40-dns.dae: %w", readErr)
+		rollback()
+		return m.statusLocked(ctx), fmt.Errorf("read 40-dns.dae: %w", readErr)
 	}
 
 	// 6. Rewrite 40-dns.dae to point to mosdns_cn / mosdns_remote.
 	if err := os.MkdirAll(filepath.Dir(daePath), 0o755); err != nil {
-		return m.Status(ctx), fmt.Errorf("create config.d dir: %w", err)
+		rollback()
+		return m.statusLocked(ctx), fmt.Errorf("create config.d dir: %w", err)
 	}
 	rewritten := RewriteDAEForMosdns(origContent, cfg.CNPort, cfg.RemotePort)
 	if err := writeFileAtomic(daePath, []byte(rewritten), daeMode); err != nil {
-		return m.Status(ctx), fmt.Errorf("write 40-dns.dae: %w", err)
+		rollback()
+		return m.statusLocked(ctx), fmt.Errorf("write 40-dns.dae: %w", err)
 	}
+	daeWritten = true
 
 	// 7. Inject mosdns loop-prevention bypass rule into 30-routing.dae if present.
 	if err := m.ensureRoutingBypass(); err != nil {
-		return m.Status(ctx), err
+		rollback()
+		return m.statusLocked(ctx), err
 	}
+	bypassWritten = true
 
 	// 8. Reload/restart honk-core.
 	if err := m.reloadHonkCore(ctx); err != nil {
-		return m.Status(ctx), err
+		rollback()
+		return m.statusLocked(ctx), err
 	}
 
-	return m.Status(ctx), nil
+	return m.statusLocked(ctx), nil
 }
 
 // Disable restores 40-dns.dae from backup (if present), stops and disables
@@ -575,16 +619,16 @@ func (m *Manager) Disable(ctx context.Context) (Status, error) {
 			mode = info.Mode().Perm()
 		}
 		if err := os.MkdirAll(filepath.Dir(daePath), 0o755); err != nil {
-			return m.Status(ctx), fmt.Errorf("create config.d dir: %w", err)
+			return m.statusLocked(ctx), fmt.Errorf("create config.d dir: %w", err)
 		}
 		if err := writeFileAtomic(daePath, backupBytes, mode); err != nil {
-			return m.Status(ctx), fmt.Errorf("restore 40-dns.dae: %w", err)
+			return m.statusLocked(ctx), fmt.Errorf("restore 40-dns.dae: %w", err)
 		}
 		if err := os.Remove(backupPath); err != nil && !os.IsNotExist(err) {
-			return m.Status(ctx), fmt.Errorf("remove 40-dns.dae backup: %w", err)
+			return m.statusLocked(ctx), fmt.Errorf("remove 40-dns.dae backup: %w", err)
 		}
 	} else if !os.IsNotExist(err) {
-		return m.Status(ctx), fmt.Errorf("read 40-dns.dae backup: %w", err)
+		return m.statusLocked(ctx), fmt.Errorf("read 40-dns.dae backup: %w", err)
 	}
 
 	// 2. Stop & disable honk-mosdns.
@@ -593,21 +637,21 @@ func (m *Manager) Disable(ctx context.Context) (Status, error) {
 		if !strings.Contains(lout, "does not exist") &&
 			!strings.Contains(lout, "not loaded") &&
 			!strings.Contains(lout, "not-found") {
-			return m.Status(ctx), err
+			return m.statusLocked(ctx), err
 		}
 	}
 
 	// 3. Remove managed mosdns bypass rule from 30-routing.dae if present.
 	if err := m.removeRoutingBypass(); err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 
 	// 4. Reload/restart honk-core.
 	if err := m.reloadHonkCore(ctx); err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 
-	return m.Status(ctx), nil
+	return m.statusLocked(ctx), nil
 }
 
 func (m *Manager) ensureRoutingBypass() error {
@@ -664,31 +708,31 @@ func (m *Manager) UpdateConfig(ctx context.Context, incoming Config) (Status, er
 	defer m.mu.Unlock()
 
 	if err := validateNonNegativeOverride(incoming); err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 
 	prev := m.LoadConfig()
 	merged := MergeConfig(prev, incoming)
 	cfg, err := merged.NormalizeAndValidate()
 	if err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 
 	if err := m.saveConfig(cfg); err != nil {
-		return m.Status(ctx), err
+		return m.statusLocked(ctx), err
 	}
 
 	if err := os.MkdirAll(m.cacheDir(), 0o755); err != nil {
-		return m.Status(ctx), fmt.Errorf("create mosdns cache dir: %w", err)
+		return m.statusLocked(ctx), fmt.Errorf("create mosdns cache dir: %w", err)
 	}
 	yamlContent := RenderYAML(cfg, m.cacheDir())
 	if err := writeFileAtomic(m.yamlPath(), []byte(yamlContent), 0o644); err != nil {
-		return m.Status(ctx), fmt.Errorf("write mosdns.yaml: %w", err)
+		return m.statusLocked(ctx), fmt.Errorf("write mosdns.yaml: %w", err)
 	}
 
 	if active, _ := m.queryServiceState(ctx); active {
 		if _, err := m.runSystemctl(ctx, "restart", m.serviceUnit); err != nil {
-			return m.Status(ctx), err
+			return m.statusLocked(ctx), err
 		}
 	}
 
@@ -697,7 +741,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, incoming Config) (Status, er
 		daePath := m.daeDNSPath()
 		raw, err := os.ReadFile(daePath)
 		if err != nil {
-			return m.Status(ctx), fmt.Errorf("read 40-dns.dae: %w", err)
+			return m.statusLocked(ctx), fmt.Errorf("read 40-dns.dae: %w", err)
 		}
 		mode := os.FileMode(0o600)
 		if info, serr := os.Stat(daePath); serr == nil {
@@ -705,14 +749,14 @@ func (m *Manager) UpdateConfig(ctx context.Context, incoming Config) (Status, er
 		}
 		rewritten := RewriteDAEForMosdns(string(raw), cfg.CNPort, cfg.RemotePort)
 		if err := writeFileAtomic(daePath, []byte(rewritten), mode); err != nil {
-			return m.Status(ctx), fmt.Errorf("update 40-dns.dae ports: %w", err)
+			return m.statusLocked(ctx), fmt.Errorf("update 40-dns.dae ports: %w", err)
 		}
 		if err := m.reloadHonkCore(ctx); err != nil {
-			return m.Status(ctx), err
+			return m.statusLocked(ctx), err
 		}
 	}
 
-	return m.Status(ctx), nil
+	return m.statusLocked(ctx), nil
 }
 
 // FlushCache flushes both cache_cn and cache_remote via the mosdns HTTP API.
