@@ -1,0 +1,47 @@
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import { createRouter, createWebHashHistory } from 'vue-router'
+import App from './App.vue'
+import { useAuthStore } from './store'
+import { initTheme } from './theme'
+import './style.css'
+
+import Overview from './views/Overview.vue'
+import Nodes from './views/Nodes.vue'
+import NodeDetail from './views/NodeDetail.vue'
+import Rules from './views/Rules.vue'
+import Dns from './views/Dns.vue'
+import Settings from './views/Settings.vue'
+import Login from './views/Login.vue'
+
+const routes = [
+  { path: '/', redirect: '/overview' },
+  { path: '/login', component: Login, meta: { public: true } },
+  { path: '/overview', component: Overview },
+  { path: '/nodes', component: Nodes },
+  { path: '/nodes/:id', component: NodeDetail },
+  { path: '/rules', component: Rules },
+  { path: '/dns', component: Dns },
+  { path: '/settings', component: Settings },
+]
+
+const router = createRouter({ history: createWebHashHistory(), routes })
+
+const pinia = createPinia()
+// Apply the browser-only preference before the first render.
+initTheme()
+document.documentElement.classList.toggle('compact', localStorage.getItem('honk.compact') === 'true')
+const app = createApp(App)
+app.use(pinia)
+
+// honk UI hosting rewrites unknown paths to /ui/, so a hash router keeps
+// deep links working without any server-side rules.
+router.beforeEach((to) => {
+  const auth = useAuthStore(pinia)
+  if (!to.meta.public && !auth.authed) return '/login'
+  if (to.path === '/login' && auth.authed) return '/overview'
+  return true
+})
+
+app.use(router)
+app.mount('#app')

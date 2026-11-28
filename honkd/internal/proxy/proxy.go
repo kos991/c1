@@ -1,0 +1,295 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+
+	"honkd/internal/logging"
+)
+
+type incomingOriginKey struct{}
+
+// Options configures reverse proxy behavior.
+type Options struct {
+	Logger      *logging.Logger
+	OnAuthToken func(token string)
+}
+
+// New returns a reverse proxy handler forwarding /api and /api/* requests to
+// the upstream honk-core HTTP server. FlushInterval is set to -1 so SSE streams
+// (e.g. /api/v1/logs, /api/v1/events) are flushed immediately without buffering.
+func New(upstream string) (http.Handler, error) {
+	return NewWithOptions(upstream, Options{})
+}
+
+// NewWithLogger is like New but records upstream reverse proxy errors to logger.
+func NewWithLogger(upstream string, logger *logging.Logger) (http.Handler, error) {
+	return NewWithOptions(upstream, Options{Logger: logger})
+}
+
+// NewWithOptions creates a reverse proxy with full options including safe
+// pre-delete routing cleanup and optional bearer token observation.
+func NewWithOptions(upstream string, opts Options) (http.Handler, error) {
+	target, err := ParseUpstream(upstream)
+	if err != nil {
+		return nil, err
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = logging.Default()
+	}
+
+	targetOrigin := target.Scheme + "://" + target.Host
+
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		// ResponseHeaderTimeout intentionally left 0 so SSE streams don't time out.
+	}
+
+	helperClient := &http.Client{
+		Transport: transport,
+		Timeout:   nodeDeleteCleanupTimeout,
+	}
+
+	rp := &httputil.ReverseProxy{
+		Transport:     transport,
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.SetXForwarded()
+			// Preserve incoming request headers verbatim (Authorization, If-Match,
+			// Idempotency-Key, Last-Event-ID, etc. are copied by ReverseProxy).
+
+			if inOrigin := pr.In.Header.Get("Origin"); inOrigin != "" && originMatchesHost(inOrigin, pr.In.Host) {
+				pr.Out.Header.Set("Origin", targetOrigin)
+				pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), incomingOriginKey{}, inOrigin))
+			}
+
+			if inReferer := pr.In.Header.Get("Referer"); inReferer != "" {
+				if rewritten, ok := rewriteSameOriginReferer(inReferer, pr.In.Host, target); ok {
+					pr.Out.Header.Set("Referer", rewritten)
+				}
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.Request != nil {
+				if inOrigin, ok := resp.Request.Context().Value(incomingOriginKey{}).(string); ok && inOrigin != "" {
+					if resp.Header.Get("Access-Control-Allow-Origin") == targetOrigin {
+						resp.Header.Set("Access-Control-Allow-Origin", inOrigin)
+					}
+				}
+				if opts.OnAuthToken != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					if tok := extractBearerToken(resp.Request); tok != "" {
+						opts.OnAuthToken(tok)
+					}
+				}
+			}
+
+			ct := strings.ToLower(resp.Header.Get("Content-Type"))
+			if strings.Contains(ct, "text/event-stream") {
+				if resp.Header.Get("X-Accel-Buffering") == "" {
+					resp.Header.Set("X-Accel-Buffering", "no")
+				}
+				if resp.Header.Get("Cache-Control") == "" {
+					resp.Header.Set("Cache-Control", "no-cache")
+				}
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			if logger != nil {
+				logger.Error("proxy_upstream_error",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"upstream", target.String(),
+					"remote_addr", r.RemoteAddr,
+					"status", http.StatusBadGateway,
+					"error", err.Error(),
+				)
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":    "upstream_unavailable",
+					"message": fmt.Sprintf("failed to reach upstream %s: %v", target.String(), err),
+				},
+			})
+		},
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if nodeID, ok := parseDeleteNodeID(r.Method, r.URL.Path); ok {
+			cleanupRoutingBeforeNodeDelete(r.Context(), target, helperClient, r, nodeID, logger)
+		}
+		rp.ServeHTTP(w, r)
+	}), nil
+}
+
+func extractBearerToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		if tok := strings.TrimSpace(authz[7:]); tok != "" {
+			return tok
+		}
+	}
+	if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
+		return tok
+	}
+	return ""
+}
+
+// ParseUpstream validates and normalizes an upstream honk-core base URL.
+func ParseUpstream(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("upstream URL is empty")
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "http://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("invalid upstream URL %q: %w", raw, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("unsupported upstream scheme %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("upstream URL %q missing host", raw)
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u, nil
+}
+
+// originMatchesHost reports whether the Origin header value rawOrigin has a host
+// (and effective port) matching reqHost case-insensitively, handling standard
+// HTTP/HTTPS ports and IPv6 brackets cleanly.
+func originMatchesHost(rawOrigin, reqHost string) bool {
+	u, err := parseHTTPURL(rawOrigin)
+	if err != nil {
+		return false
+	}
+	return hostMatches(u.Host, u.Scheme, reqHost)
+}
+
+func rewriteSameOriginReferer(rawReferer, reqHost string, target *url.URL) (string, bool) {
+	u, err := parseHTTPURL(rawReferer)
+	if err != nil {
+		return "", false
+	}
+	if !hostMatches(u.Host, u.Scheme, reqHost) {
+		return "", false
+	}
+	u.Scheme = target.Scheme
+	u.Host = target.Host
+	return u.String(), true
+}
+
+func parseHTTPURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, errors.New("not a valid http(s) URL")
+	}
+	return u, nil
+}
+
+func hostMatches(urlHost, urlScheme, reqHost string) bool {
+	h1, p1, ok1 := normalizeHostPort(urlHost, urlScheme)
+	h2, p2, ok2 := normalizeHostPort(reqHost, urlScheme)
+	if !ok1 || !ok2 {
+		return false
+	}
+	return h1 == h2 && p1 == p2
+}
+
+func normalizeHostPort(hostport, scheme string) (host, port string, ok bool) {
+	hostport = strings.TrimSpace(hostport)
+	if hostport == "" {
+		return "", "", false
+	}
+
+	defaultPort := ""
+	switch strings.ToLower(scheme) {
+	case "http":
+		defaultPort = "80"
+	case "https":
+		defaultPort = "443"
+	}
+
+	// Bracketed IPv6 literal, with or without port (e.g. "[::1]" or "[::1]:9528").
+	if strings.HasPrefix(hostport, "[") {
+		if strings.HasSuffix(hostport, "]") {
+			inner := hostport[1 : len(hostport)-1]
+			if inner == "" || strings.ContainsAny(inner, "[]") {
+				return "", "", false
+			}
+			return strings.ToLower(inner), defaultPort, true
+		}
+		h, p, err := net.SplitHostPort(hostport)
+		if err != nil || h == "" || strings.ContainsAny(h, "[]") {
+			return "", "", false
+		}
+		if p == "" {
+			p = defaultPort
+		}
+		return strings.ToLower(h), p, true
+	}
+
+	// Standard host:port (IPv4 or hostname).
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		if h == "" || strings.ContainsAny(h, "[]") {
+			return "", "", false
+		}
+		if p == "" {
+			p = defaultPort
+		}
+		return strings.ToLower(h), p, true
+	}
+
+	// No port present. Allow a bare IPv6 literal if valid; reject other malformed colon strings.
+	if strings.Contains(hostport, ":") {
+		if ip := net.ParseIP(hostport); ip != nil {
+			return strings.ToLower(hostport), defaultPort, true
+		}
+		return "", "", false
+	}
+
+	if strings.ContainsAny(hostport, "[]") {
+		return "", "", false
+	}
+
+	return strings.ToLower(hostport), defaultPort, true
+}
