@@ -1172,6 +1172,8 @@ watch(
   { immediate: true }
 )
 
+const inspectNode = ref(null)
+
 onMounted(async () => {
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', handleKeydown)
@@ -1382,26 +1384,20 @@ onBeforeUnmount(() => {
         :title="node.id === activeId ? '当前正在使用 ' + node.name : '点击切换主出口至 ' + node.name"
         @click="switchTo(node)"
       >
-        <!-- 右侧真实地图 -->
-        <div class="nmap" v-if="typeof metaOf(node)?.lat === 'number' && typeof metaOf(node)?.lon === 'number'">
-          <GeoMap :geo="metaOf(node)" />
-        </div>
-        <div class="veil"></div>
-
         <div class="nbody">
           <div class="left">
             <div class="hostrow">
               <NodeFlag :code="metaOf(node)?.flag" />
               <span class="host">{{ formatNodeDisplayName(node.name) }}</span>
               <span class="host-pct">· {{ nodeTrafficInfo(node).pct }}%</span>
-              <span v-if="node.id === activeId" class="active-pill">当前主用</span>
+              <span v-if="node.id === activeId" class="active-pill">主用</span>
             </div>
             <div class="locrow">
               <span class="loc">{{ metaOf(node)?.region || '—' }}</span>
-              <span class="nname">{{ isMistgateProvider(node) ? (node.subscription_tag || 'mistgate') : formatNodeDisplayName(node.name) }}</span>
-              <span class="tag" :class="{ gold: metaOf(node)?.gold }">{{ metaOf(node)?.kind || '节点' }}</span>
-              <span class="tag">{{ sourceBadgeOf(node) }}</span>
-              <span v-for="b in badgesOf(node)" :key="b" class="tag">{{ b }}</span>
+              <span class="loc-dot">·</span>
+              <span class="nname">{{ metaOf(node)?.kind || '节点' }}</span>
+              <span class="loc-dot">·</span>
+              <span class="nname">{{ sourceBadgeOf(node) }}</span>
             </div>
             <div class="note">
               {{ sourceNoteOf(node) }}
@@ -1482,11 +1478,12 @@ onBeforeUnmount(() => {
               >
                 {{ busy === node.id ? '…' : `${probeProtoLabel} 测速` }}
               </button>
+              <button class="edit-btn inspect-btn" title="查看节点详情与地图" @click="inspectNode = node">详情</button>
               <template v-if="!isMistgateProvider(node)">
-                <button class="edit-btn" :disabled="!!busy" title="编辑节点" @click="startEdit(node)">编辑</button>
-                <button class="del" :disabled="!!busy" @click="remove(node)">删除</button>
+                <button class="edit-btn row-sec-act" :disabled="!!busy" title="编辑节点" @click="startEdit(node)">编辑</button>
+                <button class="del row-sec-act" :disabled="!!busy" @click="remove(node)">删除</button>
               </template>
-              <button v-else class="edit-btn" :disabled="!!busy" title="打开 Mistgate 订阅管理抽屉" @click="openSubDrawer">订阅管理</button>
+              <button v-else class="edit-btn row-sec-act" :disabled="!!busy" title="打开 Mistgate 订阅管理抽屉" @click="openSubDrawer">订阅</button>
             </div>
           </div>
         </div>
@@ -1494,6 +1491,97 @@ onBeforeUnmount(() => {
 
       <p v-if="!visibleNodes.length" class="mute" style="font-size: var(--fs-base)">暂无节点</p>
     </div>
+
+    <!-- UniFi 风格右侧节点详情 Inspector 抽屉 -->
+    <div v-if="inspectNode" class="sub-drawer-backdrop" @click="inspectNode = null"></div>
+    <transition name="sub-drawer-slide">
+      <aside
+        v-if="inspectNode"
+        class="st-drawer hp-drawer node-inspect-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="节点详情"
+      >
+        <header class="st-drawer-head">
+          <div class="st-drawer-head-main">
+            <div class="dr-kicker mono">NODE INSPECTOR</div>
+            <div class="st-drawer-title-row">
+              <NodeFlag :code="metaOf(inspectNode)?.flag" />
+              <h2>{{ formatNodeDisplayName(inspectNode.name) }}</h2>
+            </div>
+            <p class="st-drawer-sub">{{ metaOf(inspectNode)?.region || '—' }} · {{ sourceBadgeOf(inspectNode) }}</p>
+          </div>
+          <button
+            type="button"
+            class="st-drawer-close"
+            title="关闭详情"
+            aria-label="关闭详情"
+            @click="inspectNode = null"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="st-drawer-body">
+          <div class="st-col">
+            <div
+              v-if="typeof metaOf(inspectNode)?.lat === 'number' && typeof metaOf(inspectNode)?.lon === 'number'"
+              class="ni-map-box"
+            >
+              <GeoMap :geo="metaOf(inspectNode)" />
+            </div>
+
+            <div class="ni-kv-group">
+              <div class="ni-kv-row">
+                <span>协议 / 传输</span>
+                <strong class="mono">{{ protoLabelOf(inspectNode) }} {{ securityTagOf(inspectNode) }} {{ transportLabelOf(inspectNode) }} :{{ portOf(inspectNode) }}</strong>
+              </div>
+              <div class="ni-kv-row">
+                <span>延迟探测</span>
+                <strong class="mono" :class="healthOf(inspectNode).cls">
+                  {{ healthOf(inspectNode).ms == null ? healthOf(inspectNode).label : `${fmtMs(healthOf(inspectNode).ms)} ms` }}
+                </strong>
+              </div>
+              <div class="ni-kv-row">
+                <span>流量配额</span>
+                <strong class="mono">{{ nodeTrafficInfo(inspectNode).label }} ({{ nodeTrafficInfo(inspectNode).subLabel }})</strong>
+              </div>
+              <div class="ni-kv-row">
+                <span>节点来源</span>
+                <strong class="mono">{{ sourceNoteOf(inspectNode) }}</strong>
+              </div>
+            </div>
+
+            <div v-if="badgesOf(inspectNode).length" class="ni-badges">
+              <span v-for="b in badgesOf(inspectNode)" :key="b" class="tag">{{ b }}</span>
+            </div>
+
+            <div class="ni-actions">
+              <button
+                type="button"
+                class="st-btn primary"
+                :disabled="inspectNode.id === activeId"
+                @click="switchTo(inspectNode)"
+              >{{ inspectNode.id === activeId ? '当前为主出口' : '切换为主出口' }}</button>
+              <button
+                type="button"
+                class="st-btn"
+                :disabled="!!busy"
+                @click="probeOne(inspectNode)"
+              >{{ `${probeProtoLabel} 测速` }}</button>
+              <button
+                v-if="!isMistgateProvider(inspectNode)"
+                type="button"
+                class="st-btn"
+                @click="startEdit(inspectNode); inspectNode = null"
+              >编辑节点</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </transition>
 
     <!-- 编辑节点弹窗 -->
     <div v-if="editingNode" class="modal-backdrop" @click="cancelEdit">
@@ -2591,7 +2679,72 @@ onBeforeUnmount(() => {
   line-height: var(--lh-tight);
   color: var(--ink);
   letter-spacing: -0.01em;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
+}
+
+.loc-dot {
+  color: var(--ink-3);
+  opacity: 0.55;
+}
+
+.acts .row-sec-act {
+  opacity: 0.7;
+  transition: opacity 0.14s;
+}
+
+.nrow:hover .acts .row-sec-act,
+.nrow:focus-within .acts .row-sec-act {
+  opacity: 1;
+}
+
+.ni-map-box {
+  position: relative;
+  height: 150px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+}
+
+.ni-kv-group {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--card-bg);
+  overflow: hidden;
+}
+
+.ni-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  font-size: var(--fs-sm);
+  border-top: 1px solid var(--line-soft);
+}
+
+.ni-kv-row:first-child {
+  border-top: none;
+}
+
+.ni-kv-row span {
+  color: var(--ink-3);
+}
+
+.ni-kv-row strong {
+  color: var(--ink);
+  text-align: right;
+  word-break: break-all;
+}
+
+.ni-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ni-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .nrow.home .host {
