@@ -247,169 +247,159 @@ async function handleRollbackNow() {
 </script>
 
 <template>
-  <section class="st-card st-network-card">
-    <div class="st-card-head">
-      <div>
-        <h2>网络地址</h2>
-        <p>修改网关本机 IPv4 地址 (CIDR) 与上级网关，默认开启 60 秒未确认自动回滚</p>
+  <section class="st-native-section net-section">
+    <div class="st-native-group-head net-head">
+      <span class="st-native-group-title">网络地址</span>
+      <span class="net-head-badge mono" :class="statusChip.cls">{{ statusChip.text }}</span>
+    </div>
+
+    <div class="st-native-group net-group">
+      <div v-if="!sysAvailable" class="net-banner">
+        honkd 控制面未连接，暂无法读取或修改宿主机网络配置。
       </div>
-      <span class="st-chip mono" :class="statusChip.cls">{{ statusChip.text }}</span>
-    </div>
 
-    <div v-if="sysAvailable && networkInfo" class="net-meta-bar">
-      <span class="net-meta-item">网卡 <strong class="mono">{{ networkInfo.interface || '—' }}</strong></span>
-      <span class="net-meta-sep">·</span>
-      <span class="net-meta-item">后端 <strong class="mono">{{ networkInfo.backend || '—' }}</strong></span>
-      <span class="net-meta-sep">·</span>
-      <span class="net-meta-item">方式 <strong class="mono">{{ methodLabel }}</strong></span>
-      <template v-if="Array.isArray(networkInfo.dns) && networkInfo.dns.length">
-        <span class="net-meta-sep">·</span>
-        <span class="net-meta-item">DNS <strong class="mono">{{ networkInfo.dns.join(', ') }}</strong></span>
-      </template>
-      <template v-if="runtimeDiffText">
-        <span class="net-meta-sep">·</span>
-        <span class="net-meta-item warn-note mono">{{ runtimeDiffText }}</span>
-      </template>
-    </div>
+      <div v-else-if="networkInfo && !networkInfo.supported" class="net-banner warn" role="alert">
+        {{ networkInfo.reason || `当前网络后端 (${networkInfo.backend || 'unknown'}) 仅支持只读查看。` }}
+      </div>
 
-    <div v-if="!sysAvailable" class="net-notice">
-      honkd 控制面未连接，暂无法读取或修改宿主机网络配置。
-    </div>
-
-    <div v-else-if="networkInfo && !networkInfo.supported" class="net-notice warn" role="alert">
-      {{ networkInfo.reason || `当前网络管理后端 (${networkInfo.backend || 'unknown'}) 暂不支持在线写入，仅支持只读查看。` }}
-    </div>
-
-    <div class="net-form-row">
-      <div class="net-inputs">
-        <div
-          class="net-input-group"
-          :class="{
-            invalid: draftTouched && Boolean(validation.addressError),
-            disabled: !canEdit || Boolean(busy),
-          }"
-        >
+      <div class="net-row">
+        <div class="net-row-left">
+          <span class="net-label">本机</span>
+          <span class="net-sub">IPv4 CIDR 地址</span>
+        </div>
+        <div class="net-row-right">
           <input
             v-model="addressDraft"
             type="text"
-            class="net-input mono"
+            class="net-field mono"
+            :class="{ invalid: draftTouched && Boolean(validation.addressError) }"
             placeholder="192.168.8.41/24"
             aria-label="本机 IP 地址 (CIDR)"
             :disabled="!canEdit || Boolean(busy)"
             @input="onDraftInput"
             @keydown.enter.prevent="handlePreviewApply"
           />
-          <span class="net-addon">本机</span>
         </div>
+      </div>
 
-        <div
-          class="net-input-group"
-          :class="{
-            invalid: draftTouched && Boolean(validation.gatewayError),
-            disabled: !canEdit || Boolean(busy),
-          }"
-        >
+      <div class="net-row">
+        <div class="net-row-left">
+          <span class="net-label">上级</span>
+          <span class="net-sub">默认路由网关</span>
+        </div>
+        <div class="net-row-right">
           <input
             v-model="gatewayDraft"
             type="text"
-            class="net-input mono"
+            class="net-field mono"
+            :class="{ invalid: draftTouched && Boolean(validation.gatewayError) }"
             placeholder="192.168.8.2"
             aria-label="上级网关 IP"
             :disabled="!canEdit || Boolean(busy)"
             @input="onDraftInput"
             @keydown.enter.prevent="handlePreviewApply"
           />
-          <span class="net-addon">上级</span>
         </div>
       </div>
 
-      <div class="net-form-actions">
-        <button
-          v-if="draftTouched && canEdit && !busy"
-          type="button"
-          class="st-btn"
-          @click="resetDraft"
-        >重置</button>
-        <button
-          type="button"
-          class="st-btn primary"
-          :disabled="!canApply"
-          @click="handlePreviewApply"
-        >
-          {{ busy === 'preview' ? '预览中…' : busy === 'apply' ? '应用中…' : '应用' }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="validationMessage" class="net-feedback bad-text" role="alert">
-      {{ validationMessage }}
-    </div>
-    <div
-      v-else-if="feedback"
-      class="net-feedback"
-      :class="feedback.kind === 'bad' ? 'bad-text' : feedback.kind === 'warn' ? 'warn-text' : 'ok-text'"
-      role="status"
-    >
-      {{ feedback.text }}
-    </div>
-
-    <!-- 60 秒待确认倒计时条 -->
-    <div v-if="pending" class="net-pending-box" role="region" aria-label="网络变更确认倒计时">
-      <div class="net-pending-top">
-        <div class="net-pending-title">
-          <span class="net-pending-dot"></span>
-          <span>网络配置变更待确认</span>
+      <div class="net-row net-foot-row">
+        <div class="net-row-left">
+          <span class="net-sub mono">
+            <template v-if="Array.isArray(networkInfo?.dns) && networkInfo.dns.length">
+              DNS {{ networkInfo.dns.join(', ') }} ·
+            </template>
+            60s 自动回滚
+          </span>
+          <span v-if="runtimeDiffText" class="net-sub warn-text mono">{{ runtimeDiffText }}</span>
         </div>
-        <span class="net-countdown mono">
-          {{ remainingSec > 0 ? `剩余 ${remainingSec}s 自动回滚` : '正在检查回滚状态…' }}
-        </span>
-      </div>
-
-      <div class="net-pending-diff mono">
-        <div>
-          <span class="k">本机</span>
-          <span>{{ pending.previous?.address || '—' }} → <strong>{{ pending.applied?.address || '—' }}</strong></span>
-        </div>
-        <div>
-          <span class="k">上级</span>
-          <span>{{ pending.previous?.gateway || '—' }} → <strong>{{ pending.applied?.gateway || '—' }}</strong></span>
-        </div>
-      </div>
-
-      <div v-if="ipChangedInPending && (confirmUrl || pending.new_ui_url)" class="net-confirm-link-box">
-        <div class="net-confirm-link-hint">
-          本机 IP 已变更，若当前页面无法响应，请点击下方新地址完成一键确认（无需重新登录）：
-        </div>
-        <div class="net-confirm-link-row">
-          <a
-            :href="confirmUrl || pending.new_ui_url"
-            target="_blank"
-            rel="noopener"
+        <div class="net-row-right net-foot-actions">
+          <button
+            v-if="draftTouched && canEdit && !busy"
+            type="button"
+            class="st-btn sm"
+            @click="resetDraft"
+          >重置</button>
+          <button
+            type="button"
             class="st-btn primary sm"
+            :disabled="!canApply"
+            @click="handlePreviewApply"
           >
-            {{ confirmUrl ? '新地址一键确认' : '打开新管理地址' }}
-          </a>
-          <code class="net-confirm-url mono">{{ confirmUrl || pending.new_ui_url }}</code>
+            {{ busy === 'preview' ? '预览中…' : busy === 'apply' ? '应用中…' : '应用' }}
+          </button>
         </div>
       </div>
 
-      <div class="net-pending-actions">
-        <button
-          type="button"
-          class="st-btn primary"
-          :disabled="Boolean(busy)"
-          @click="handleConfirmKeep"
-        >
-          {{ busy === 'confirm' ? '确认中…' : '确认保留' }}
-        </button>
-        <button
-          type="button"
-          class="st-btn warn-btn"
-          :disabled="Boolean(busy)"
-          @click="handleRollbackNow"
-        >
-          {{ busy === 'rollback' ? '回滚中…' : '立即回滚' }}
-        </button>
+      <div v-if="validationMessage" class="net-inline-msg bad-text" role="alert">
+        {{ validationMessage }}
+      </div>
+      <div
+        v-else-if="feedback"
+        class="net-inline-msg"
+        :class="feedback.kind === 'bad' ? 'bad-text' : feedback.kind === 'warn' ? 'warn-text' : 'ok-text'"
+        role="status"
+      >
+        {{ feedback.text }}
+      </div>
+
+      <!-- 60 秒待确认倒计时条 -->
+      <div v-if="pending" class="net-pending-box" role="region" aria-label="网络变更确认倒计时">
+        <div class="net-pending-top">
+          <div class="net-pending-title">
+            <span class="net-pending-dot"></span>
+            <span>变更待确认</span>
+          </div>
+          <span class="net-countdown mono">
+            {{ remainingSec > 0 ? `${remainingSec}s 后自动回滚` : '检查回滚中…' }}
+          </span>
+        </div>
+
+        <div class="net-pending-diff mono">
+          <div>
+            <span class="k">本机</span>
+            <span>{{ pending.previous?.address || '—' }} → <strong>{{ pending.applied?.address || '—' }}</strong></span>
+          </div>
+          <div>
+            <span class="k">上级</span>
+            <span>{{ pending.previous?.gateway || '—' }} → <strong>{{ pending.applied?.gateway || '—' }}</strong></span>
+          </div>
+        </div>
+
+        <div v-if="ipChangedInPending && (confirmUrl || pending.new_ui_url)" class="net-confirm-link-box">
+          <div class="net-confirm-link-hint">
+            本机 IP 已变更，若当前页无响应请点击新地址免登录确认：
+          </div>
+          <div class="net-confirm-link-row">
+            <a
+              :href="confirmUrl || pending.new_ui_url"
+              target="_blank"
+              rel="noopener"
+              class="st-btn primary sm"
+            >
+              {{ confirmUrl ? '新地址一键确认' : '打开新管理地址' }}
+            </a>
+            <code class="net-confirm-url mono">{{ confirmUrl || pending.new_ui_url }}</code>
+          </div>
+        </div>
+
+        <div class="net-pending-actions">
+          <button
+            type="button"
+            class="st-btn primary sm"
+            :disabled="Boolean(busy)"
+            @click="handleConfirmKeep"
+          >
+            {{ busy === 'confirm' ? '确认中…' : '确认保留' }}
+          </button>
+          <button
+            type="button"
+            class="st-btn warn-btn sm"
+            :disabled="Boolean(busy)"
+            @click="handleRollbackNow"
+          >
+            {{ busy === 'rollback' ? '回滚中…' : '立即回滚' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -501,198 +491,137 @@ async function handleRollbackNow() {
 </template>
 
 <style scoped>
-.st-card {
-  border: 1px solid var(--line-soft);
-  border-radius: 12px;
-  background: var(--card-bg);
-  box-shadow: var(--card-shadow);
-  padding: 4px 20px 14px;
-}
-
-.st-card-head {
+.net-section {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 0 10px;
-  border-bottom: 1px solid var(--line-soft);
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.st-card-head h2 {
-  margin: 0;
-  font-size: var(--fs-md);
-  font-weight: 650;
-  color: var(--ink);
-}
-
-.st-card-head p {
-  margin: 3px 0 0;
-  font-size: var(--fs-sm);
-  color: var(--ink-3);
-  line-height: 1.45;
-}
-
-.st-chip {
-  flex: 0 0 auto;
-  font-size: var(--fs-xs);
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  color: var(--ink-3);
-}
-
-.st-chip.warn {
-  color: #f3c878;
-  border-color: rgba(224, 168, 90, 0.5);
-  background: rgba(224, 168, 90, 0.1);
-}
-
-.st-chip.ok-chip {
-  color: #9be4b0;
-  border-color: rgba(82, 150, 101, 0.48);
-  background: rgba(82, 150, 101, 0.12);
-}
-
-html[data-theme="light"] .st-chip.warn {
-  color: #b45309;
-  border-color: rgba(212, 136, 6, 0.42);
-  background: rgba(212, 136, 6, 0.1);
-}
-
-html[data-theme="light"] .st-chip.ok-chip {
-  color: #15803d;
-  border-color: rgba(28, 166, 100, 0.4);
-  background: rgba(28, 166, 100, 0.1);
-}
-
-.net-meta-bar {
+.net-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 0 2px;
-  font-size: var(--fs-xs);
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.net-head-badge {
+  font-size: 11px;
   color: var(--ink-3);
+  line-height: 1.2;
 }
 
-.net-meta-item strong {
-  color: var(--ink-2);
-  font-weight: 600;
+.net-head-badge.ok-chip {
+  color: var(--ok);
 }
 
-.net-meta-item.warn-note {
+.net-head-badge.warn {
   color: var(--warn);
 }
 
-.net-meta-sep {
-  opacity: 0.5;
-}
-
-.net-notice {
-  margin-top: 10px;
-  padding: 8px 11px;
-  border-radius: 8px;
-  font-size: var(--fs-xs);
-  color: var(--ink-2);
-  background: var(--sunk);
+.net-group {
   border: 1px solid var(--line-soft);
-  line-height: 1.5;
-}
-
-.net-notice.warn {
-  color: #f3c878;
-  background: rgba(224, 168, 90, 0.1);
-  border-color: rgba(224, 168, 90, 0.4);
-}
-
-html[data-theme="light"] .net-notice.warn {
-  color: #b45309;
-  background: rgba(212, 136, 6, 0.09);
-  border-color: rgba(212, 136, 6, 0.35);
-}
-
-.net-form-row {
-  display: flex;
-  align-items: stretch;
-  gap: 10px;
-  margin-top: 12px;
-  flex-wrap: wrap;
-}
-
-.net-inputs {
-  display: flex;
-  align-items: stretch;
-  gap: 10px;
-  flex: 1 1 280px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.net-input-group {
-  display: flex;
-  align-items: stretch;
-  flex: 1 1 155px;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--input-bg);
+  border-radius: 12px;
+  background: var(--card-bg);
   overflow: hidden;
+}
+
+.net-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.net-row:first-child {
+  border-top: none;
+}
+
+.net-row-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.net-label {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.net-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.35;
+}
+
+.net-row-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.net-field {
+  width: 176px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--input-bg);
+  color: var(--ink);
+  font-size: 13px;
+  text-align: right;
+  outline: none;
   transition: border-color 0.14s, box-shadow 0.14s;
 }
 
-.net-input-group:focus-within {
+.net-field:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
-.net-input-group.invalid {
+.net-field.invalid {
   border-color: var(--bad);
 }
 
-.net-input-group.disabled {
-  opacity: 0.6;
+.net-field:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
-.net-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  width: 100%;
-  border: 0 !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  outline: none !important;
-  padding: 7px 10px;
-  font-size: var(--fs-sm);
-  color: var(--ink);
+.net-foot-row {
+  background: color-mix(in srgb, var(--subtle-fill) 55%, transparent);
+  padding: 9px 14px;
 }
 
-.net-addon {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 11px;
-  background: rgba(255, 255, 255, 0.06);
-  border-left: 1px solid var(--line);
-  color: var(--ink-2);
+.net-foot-actions {
+  gap: 6px;
+}
+
+.net-banner {
+  padding: 9px 14px;
   font-size: var(--fs-xs);
-  font-weight: 500;
-  white-space: nowrap;
-  user-select: none;
-}
-
-html[data-theme="light"] .net-addon {
-  background: var(--sunk);
   color: var(--ink-2);
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line-soft);
+  line-height: 1.45;
 }
 
-.net-form-actions {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  flex: 0 0 auto;
+.net-banner.warn {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+
+.net-inline-msg {
+  padding: 8px 14px;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  border-top: 1px solid var(--line-soft);
 }
 
 .st-btn {
