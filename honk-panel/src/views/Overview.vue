@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore, useDataStore, num } from '../store'
 import * as api from '../api/honk'
@@ -483,7 +483,7 @@ const activeInfo = computed(() => {
   }
 })
 
-/* ---------------- Canvas 绘制 ---------------- */
+/* ---------------- 高精度多级缩放 Web Mercator 投影与双层视网膜底图 ---------------- */
 const canvasRef = ref(null)
 const stageRef = ref(null)
 let ctx = null
@@ -494,47 +494,202 @@ let dpr = 1
 let ro = null
 
 const TILE = 256
-const Z = 3
-const WORLD_W = Math.pow(2, Z) * TILE
-const CENTER_LAT = 31.0
-const CENTER_LON = -175.0
+const MIN_MAP_ZOOM = 3.05
+const MAX_MAP_ZOOM = 6.2
+const CENTER_LAT = 30.2
+const CENTER_LON = -175.5
 
-const lonToWorld = (lon) => ((lon + 180) / 360) * WORLD_W
-function latToWorld(lat) {
-  const c = Math.max(-82, Math.min(82, lat))
-  const rad = (c * Math.PI) / 180
-  return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * WORLD_W
+const mapZoom = ref(3.75)
+const mapPanX = ref(0)
+const mapPanY = ref(0)
+const defaultZoomRef = ref(3.75)
+const isMapPanned = ref(false)
+let mapDragging = false
+let mapMoved = false
+let mapDragStart = { x: 0, y: 0, panX: 0, panY: 0 }
+
+function computeDefaultZoom(width) {
+  if (!width || width < 400) return 3.4
+  // 让东亚 (102°E) 到美西 (-110°W) 跨太平洋走廊填充约 78% 视口宽度，直接展现省州边界与岛链细节
+  const targetSpanDeg = 148
+  const raw = Math.log2((width * 0.78) / (TILE * (targetSpanDeg / 360)))
+  return Number(Math.min(4.05, Math.max(3.2, raw)).toFixed(3))
 }
 
-const centerX = lonToWorld(CENTER_LON)
-const centerY = latToWorld(CENTER_LAT)
+function getWorldW(z = mapZoom.value) {
+  return TILE * Math.pow(2, z)
+}
+
+function lonToWorldAt(lon, w) {
+  return ((lon + 180) / 360) * w
+}
+
+function latToWorldAt(lat, w) {
+  const c = Math.max(-85.05112878, Math.min(85.05112878, lat))
+  const rad = (c * Math.PI) / 180
+  return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * w
+}
+
+function getViewportOrigin() {
+  const w = getWorldW()
+  const cxWorld = lonToWorldAt(CENTER_LON, w) - mapPanX.value
+  const cyWorld = latToWorldAt(CENTER_LAT, w) - mapPanY.value
+  return { w, cxWorld, cyWorld }
+}
 
 function project(lat, lon) {
-  let dx = lonToWorld(lon) - centerX
-  if (dx > WORLD_W / 2) dx -= WORLD_W
-  if (dx < -WORLD_W / 2) dx += WORLD_W
-  return { x: cw / 2 + dx, y: ch / 2 + (latToWorld(lat) - centerY) }
+  const { w, cxWorld, cyWorld } = getViewportOrigin()
+  let dx = lonToWorldAt(lon, w) - cxWorld
+  dx = ((((dx + w / 2) % w) + w) % w) - w / 2
+  return { x: cw / 2 + dx, y: ch / 2 + (latToWorldAt(lat, w) - cyWorld) }
 }
 
-/* 静态本地世界底图（2048x2048 Z=3 Web Mercator，深/浅主题独立底图，零外网请求） */
+function projectContinuousLon(lat, contLon) {
+  // contLon 支持跨 180° 连续经度（如 121°E -> 180° -> 241.6°E 即 -118.4°W），保证海缆平滑跨越日界线
+  const { w, cxWorld, cyWorld } = getViewportOrigin()
+  let baseCenterLon = CENTER_LON < 0 ? CENTER_LON + 360 : CENTER_LON
+  const refWorldX = ((baseCenterLon + 180) / 360) * w - mapPanX.value
+  const ptWorldX = ((contLon + 180) / 360) * w
+  let dx = ptWorldX - refWorldX
+  dx = ((((dx + w / 2) % w) + w) % w) - w / 2
+  // 校准与标准 project() 同一相位
+  const anchor = project(CENTER_LAT, CENTER_LON)
+  const shiftX = anchor.x - (cw / 2 + ((((lonToWorldAt(CENTER_LON, w) - cxWorld) + w / 2) % w + w) % w - w / 2))
+  return { x: cw / 2 + dx + shiftX, y: ch / 2 + (latToWorldAt(lat, w) - cyWorld) }
+}
+
+/* 双层底图：第 0 层本地 4096x4096 Z=4 瞬时兜底；第 1 层 CARTO @2x 512px 视网膜高清瓦片渐显增强 */
 const currentMapUrl = computed(() => (theme.value === 'light' ? worldMapUrl : worldMapDarkUrl))
 const tiles = ref([])
+const hiResTiles = ref([])
+const loadedHiResKeys = ref(new Set())
+
+function markHiResLoaded(key) {
+  if (loadedHiResKeys.value.has(key)) return
+  const next = new Set(loadedHiResKeys.value)
+  next.add(key)
+  loadedHiResKeys.value = next
+}
+
 function renderTiles() {
   if (!cw || !ch) return
-  const ox = cw / 2 - centerX
-  const oy = ch / 2 - centerY
-  const minCopy = Math.floor(-ox / WORLD_W) - 1
-  const maxCopy = Math.ceil((cw - ox) / WORLD_W) + 1
+  const { w, cxWorld, cyWorld } = getViewportOrigin()
+  const ox = cw / 2 - cxWorld
+  const oy = ch / 2 - cyWorld
+  const minCopy = Math.floor(-ox / w) - 1
+  const maxCopy = Math.ceil((cw - ox) / w) + 1
   const out = []
   for (let c = minCopy; c <= maxCopy; c++) {
     out.push({
       key: `w_${c}`,
-      left: Math.round(c * WORLD_W + ox),
+      left: Math.round(c * w + ox),
       top: Math.round(oy),
-      src: worldMapUrl,
+      size: Math.round(w),
     })
   }
   tiles.value = out
+
+  // 计算当前视口所需的高清 @2x 视网膜瓦片 (Z=4..6)
+  const tileZ = Math.min(6, Math.max(4, Math.round(mapZoom.value + 0.3)))
+  const n = 1 << tileZ
+  const tileSize = w / n
+  const leftWorld = cxWorld - cw / 2
+  const rightWorld = cxWorld + cw / 2
+  const topWorld = Math.max(0, cyWorld - ch / 2)
+  const botWorld = Math.min(w - 0.01, cyWorld + ch / 2)
+
+  const txMin = Math.floor(leftWorld / tileSize)
+  const txMax = Math.floor(rightWorld / tileSize)
+  const tyMin = Math.max(0, Math.floor(topWorld / tileSize))
+  const tyMax = Math.min(n - 1, Math.floor(botWorld / tileSize))
+  const styleId = theme.value === 'light' ? 'light_all' : 'dark_all'
+  const subs = ['a', 'b', 'c', 'd']
+  const hiOut = []
+
+  if ((txMax - txMin + 1) * (tyMax - tyMin + 1) <= 96) {
+    for (let ty = tyMin; ty <= tyMax; ty++) {
+      for (let txRaw = txMin; txRaw <= txMax; txRaw++) {
+        const txWrap = ((txRaw % n) + n) % n
+        const sub = subs[(txWrap + ty) & 3]
+        const key = `${styleId}_${tileZ}_${txRaw}_${ty}`
+        const cacheKey = `${styleId}_${tileZ}_${txWrap}_${ty}`
+        hiOut.push({
+          key,
+          cacheKey,
+          url: `https://${sub}.basemaps.cartocdn.com/${styleId}/${tileZ}/${txWrap}/${ty}@2x.png`,
+          left: ox + txRaw * tileSize,
+          top: oy + ty * tileSize,
+          size: tileSize + 0.6,
+        })
+      }
+    }
+  }
+  hiResTiles.value = hiOut
+}
+
+function zoomOverviewBy(delta, pivotX = null, pivotY = null) {
+  const prevZ = mapZoom.value
+  const nextZ = Number(Math.min(MAX_MAP_ZOOM, Math.max(MIN_MAP_ZOOM, prevZ + delta)).toFixed(3))
+  if (nextZ === prevZ) return
+  const ratio = Math.pow(2, nextZ - prevZ)
+  const px = pivotX != null ? pivotX - cw / 2 : 0
+  const py = pivotY != null ? pivotY - ch / 2 : 0
+  mapPanX.value = (mapPanX.value - px) * ratio + px
+  mapPanY.value = Math.max(-getWorldW(nextZ) * 0.36, Math.min(getWorldW(nextZ) * 0.36, (mapPanY.value - py) * ratio + py))
+  mapZoom.value = nextZ
+  isMapPanned.value =
+    Math.abs(mapZoom.value - defaultZoomRef.value) > 0.04 ||
+    Math.hypot(mapPanX.value, mapPanY.value) > 6
+  renderTiles()
+}
+
+function resetMapView() {
+  mapZoom.value = defaultZoomRef.value
+  mapPanX.value = 0
+  mapPanY.value = 0
+  isMapPanned.value = false
+  renderTiles()
+}
+
+function onMapWheel(e) {
+  const cv = canvasRef.value
+  if (!cv) return
+  e.preventDefault()
+  const rect = cv.getBoundingClientRect()
+  zoomOverviewBy(e.deltaY < 0 ? 0.22 : -0.22, e.clientX - rect.left, e.clientY - rect.top)
+}
+
+function onMapPointerDown(e) {
+  if (e.button !== 0) return
+  mapDragging = true
+  mapMoved = false
+  mapDragStart = {
+    x: e.clientX,
+    y: e.clientY,
+    panX: mapPanX.value,
+    panY: mapPanY.value,
+  }
+  const onMove = (ev) => {
+    if (!mapDragging) return
+    const dx = ev.clientX - mapDragStart.x
+    const dy = ev.clientY - mapDragStart.y
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) mapMoved = true
+    if (!mapMoved) return
+    const maxY = getWorldW() * 0.36
+    mapPanX.value = mapDragStart.panX + dx
+    mapPanY.value = Math.max(-maxY, Math.min(maxY, mapDragStart.panY + dy))
+    isMapPanned.value = true
+    renderTiles()
+  }
+  const onUp = () => {
+    mapDragging = false
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
 }
 
 /* 粒子 */
@@ -1239,6 +1394,7 @@ function onCanvasMove(e) {
 }
 
 function onCanvasClick(e) {
+  if (mapMoved) return
   const cv = canvasRef.value
   if (!cv) return
   const rect = cv.getBoundingClientRect()
@@ -1264,31 +1420,285 @@ function onCanvasClick(e) {
   }
 }
 
+/* 跨太平洋与亚太海底光缆骨干走廊（真实海缆走向采样） */
+const SUBMARINE_CABLES = [
+  {
+    name: 'FASTER · 60T',
+    labelIdx: 3,
+    pts: [
+      [31.55, 121.92],
+      [33.2, 130.2],
+      [34.98, 139.95],
+      [41.8, 165.0],
+      [45.6, -162.0],
+      [44.2, -138.0],
+      [43.12, -124.42],
+    ],
+  },
+  {
+    name: 'NCP / TPE',
+    labelIdx: 3,
+    pts: [
+      [30.92, 122.18],
+      [25.18, 121.44],
+      [28.6, 146.0],
+      [33.5, 176.0],
+      [35.2, -152.0],
+      [34.4, -132.0],
+      [33.86, -118.4],
+    ],
+  },
+  {
+    name: 'JUPITER',
+    labelIdx: 2,
+    pts: [
+      [34.98, 139.95],
+      [38.2, 166.0],
+      [39.4, -164.0],
+      [37.2, -138.0],
+      [33.86, -118.4],
+    ],
+  },
+  {
+    name: 'PLCN / AAG',
+    labelIdx: 3,
+    pts: [
+      [22.22, 114.22],
+      [19.8, 122.4],
+      [13.48, 144.78],
+      [18.2, 174.0],
+      [21.3, -157.85],
+      [28.4, -136.0],
+      [33.86, -118.4],
+    ],
+  },
+  {
+    name: 'SJC / APCN-2',
+    labelIdx: 2,
+    pts: [
+      [1.32, 103.86],
+      [7.8, 108.6],
+      [15.4, 112.8],
+      [22.22, 114.22],
+      [24.6, 120.8],
+      [31.2, 122.1],
+      [35.12, 129.06],
+      [34.98, 139.95],
+    ],
+  },
+]
+
+const GLOBAL_IXP_HUBS = [
+  { code: 'TYO', name: '东京', lat: 35.68, lon: 139.76 },
+  { code: 'ICN', name: '首尔', lat: 37.56, lon: 126.98 },
+  { code: 'TPE', name: '台北', lat: 25.04, lon: 121.56 },
+  { code: 'HKG', name: '香港', lat: 22.32, lon: 114.17 },
+  { code: 'SIN', name: '新加坡', lat: 1.35, lon: 103.82 },
+  { code: 'GUM', name: '关岛', lat: 13.48, lon: 144.78 },
+  { code: 'HNL', name: '檀香山', lat: 21.31, lon: -157.86 },
+  { code: 'SEA', name: '西雅图', lat: 47.61, lon: -122.33 },
+  { code: 'SJC', name: '圣何塞', lat: 37.34, lon: -121.89 },
+  { code: 'LAX', name: '洛杉矶', lat: 34.05, lon: -118.24 },
+  { code: 'JFK', name: '纽约', lat: 40.71, lon: -74.01 },
+  { code: 'FRA', name: '法兰克福', lat: 50.11, lon: 8.68 },
+]
+
+function projectPolylineUnwrapped(pts) {
+  const w = getWorldW()
+  const out = []
+  for (let i = 0; i < pts.length; i++) {
+    const raw = project(pts[i][0], pts[i][1])
+    let px = raw.x
+    if (i > 0) {
+      const prevX = out[i - 1].x
+      while (px - prevX > w / 2) px -= w
+      while (px - prevX < -w / 2) px += w
+    }
+    out.push({ x: px, y: raw.y })
+  }
+  return out
+}
+
+function strokeSmoothChain(screenPts) {
+  if (screenPts.length < 2) return
+  ctx.beginPath()
+  ctx.moveTo(screenPts[0].x, screenPts[0].y)
+  for (let i = 0; i < screenPts.length - 1; i++) {
+    const p0 = screenPts[i]
+    const p1 = screenPts[i + 1]
+    const mx = (p0.x + p1.x) / 2
+    const my = (p0.y + p1.y) / 2
+    if (i === 0) {
+      ctx.lineTo(mx, my)
+    } else {
+      ctx.quadraticCurveTo(p0.x, p0.y, mx, my)
+    }
+  }
+  const last = screenPts[screenPts.length - 1]
+  ctx.lineTo(last.x, last.y)
+  ctx.stroke()
+}
+
+function drawCartographicAtlas(gwPt, nodes, isLight) {
+  const { w, cxWorld, cyWorld } = getViewportOrigin()
+  const ox = cw / 2 - cxWorld
+
+  ctx.save()
+
+  // 1. 真实 Web Mercator 经纬网与边缘坐标刻度
+  const gridStroke = isLight ? 'rgba(15, 23, 42, 0.055)' : 'rgba(148, 163, 184, 0.08)'
+  const specialStroke = isLight ? 'rgba(37, 99, 235, 0.14)' : 'rgba(96, 165, 250, 0.14)'
+  const tickColor = isLight ? 'rgba(71, 85, 105, 0.58)' : 'rgba(148, 163, 184, 0.45)'
+
+  const minCopy = Math.floor(-ox / w) - 1
+  const maxCopy = Math.ceil((cw - ox) / w) + 1
+  const lonStep = mapZoom.value >= 4.6 ? 15 : 30
+
+  ctx.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+  ctx.textBaseline = 'bottom'
+  ctx.textAlign = 'center'
+
+  for (let c = minCopy; c <= maxCopy; c++) {
+    for (let lon = -180; lon < 180; lon += lonStep) {
+      const sx = ox + c * w + lonToWorldAt(lon, w)
+      if (sx < -10 || sx > cw + 10) continue
+      const isIdl = Math.abs(lon) === 180
+      ctx.save()
+      ctx.strokeStyle = isIdl ? specialStroke : gridStroke
+      ctx.lineWidth = isIdl ? 1.1 : 0.8
+      if (isIdl) ctx.setLineDash([4, 4])
+      ctx.beginPath()
+      ctx.moveTo(sx, 0)
+      ctx.lineTo(sx, ch)
+      ctx.stroke()
+      ctx.restore()
+
+      if (sx > 48 && sx < cw - 48) {
+        const lbl =
+          lon === 0 ? '0°' : Math.abs(lon) === 180 ? '180° IDL' : lon > 0 ? `${lon}°E` : `${Math.abs(lon)}°W`
+        ctx.fillStyle = tickColor
+        ctx.fillText(lbl, sx, ch - 4)
+      }
+    }
+  }
+
+  const latLines = [
+    { lat: 60, label: '60°N' },
+    { lat: 45, label: '45°N' },
+    { lat: 30, label: '30°N' },
+    { lat: 23.44, label: '23.5°N', dashed: true },
+    { lat: 15, label: '15°N' },
+    { lat: 0, label: '0° EQ', special: true },
+    { lat: -15, label: '15°S' },
+    { lat: -30, label: '30°S' },
+  ]
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'bottom'
+  for (const item of latLines) {
+    const sy = ch / 2 + (latToWorldAt(item.lat, w) - cyWorld)
+    if (sy < 46 || sy > ch - 28) continue
+    ctx.save()
+    ctx.strokeStyle = item.special || item.dashed ? specialStroke : gridStroke
+    ctx.lineWidth = item.special ? 1.05 : 0.8
+    if (item.dashed) ctx.setLineDash([5, 5])
+    ctx.beginPath()
+    ctx.moveTo(0, sy)
+    ctx.lineTo(cw, sy)
+    ctx.stroke()
+    ctx.restore()
+
+    ctx.fillStyle = tickColor
+    ctx.fillText(item.label, 8, sy - 2)
+  }
+
+  // 2. 海底光缆骨干海床纹理（柔和双层海缆线 + 中继点 + 海缆呼号）
+  const cableGlow = isLight ? 'rgba(37, 99, 235, 0.065)' : 'rgba(96, 165, 250, 0.06)'
+  const cableCore = isLight ? 'rgba(37, 99, 235, 0.22)' : 'rgba(125, 172, 248, 0.19)'
+  const cableLabelFill = isLight ? 'rgba(37, 99, 235, 0.56)' : 'rgba(147, 197, 253, 0.46)'
+
+  for (const cable of SUBMARINE_CABLES) {
+    const baseChain = projectPolylineUnwrapped(cable.pts)
+    for (const shift of [-w, 0, w]) {
+      const chain = baseChain.map((p) => ({ x: p.x + shift, y: p.y }))
+      const minX = Math.min(...chain.map((p) => p.x))
+      const maxX = Math.max(...chain.map((p) => p.x))
+      if (maxX < -40 || minX > cw + 40) continue
+
+      ctx.save()
+      ctx.strokeStyle = cableGlow
+      ctx.lineWidth = 3.2
+      strokeSmoothChain(chain)
+
+      ctx.strokeStyle = cableCore
+      ctx.lineWidth = 1
+      ctx.setLineDash([3, 4])
+      strokeSmoothChain(chain)
+      ctx.setLineDash([])
+
+      // 海底中继器微标点
+      ctx.fillStyle = cableCore
+      for (let i = 1; i < chain.length - 1; i++) {
+        ctx.beginPath()
+        ctx.arc(chain[i].x, chain[i].y, 1.6, 0, Math.PI * 2)
+        ctx.fill()
+      }
+
+      // 远洋海缆代号微铭牌
+      const lp = chain[cable.labelIdx]
+      if (lp && lp.x > 60 && lp.x < cw - 60 && lp.y > 54 && lp.y < ch - 60) {
+        ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'bottom'
+        ctx.fillStyle = cableLabelFill
+        ctx.fillText(cable.name, lp.x, lp.y - 4)
+      }
+      ctx.restore()
+    }
+  }
+
+  // 3. 全球核心 IXP / 海缆登陆站辅助参考坐标（自动避让网关与已配置节点）
+  for (const hub of GLOBAL_IXP_HUBS) {
+    const pt = project(hub.lat, hub.lon)
+    if (pt.x < 36 || pt.x > cw - 36 || pt.y < 52 || pt.y > ch - 52) continue
+    if (Math.hypot(pt.x - gwPt.x, pt.y - gwPt.y) < 46) continue
+    const nearNode = nodes.some((n) => Math.hypot(pt.x - n.sx, pt.y - n.sy) < 46)
+    if (nearNode) continue
+
+    ctx.save()
+    ctx.strokeStyle = isLight ? 'rgba(71, 85, 105, 0.34)' : 'rgba(148, 163, 184, 0.32)'
+    ctx.lineWidth = 0.9
+    ctx.beginPath()
+    ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2)
+    ctx.stroke()
+
+    ctx.fillStyle = isLight ? 'rgba(51, 65, 85, 0.55)' : 'rgba(148, 163, 184, 0.52)'
+    ctx.beginPath()
+    ctx.arc(pt.x, pt.y, 1.1, 0, Math.PI * 2)
+    ctx.fill()
+
+    ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = isLight ? 'rgba(51, 65, 85, 0.62)' : 'rgba(148, 163, 184, 0.56)'
+    ctx.fillText(hub.code, pt.x + 6, pt.y + 0.5)
+    ctx.restore()
+  }
+
+  ctx.restore()
+}
+
 function drawFrame() {
   if (!ctx) return
   const now = Date.now()
   const isLight = theme.value === 'light'
   ctx.clearRect(0, 0, cw, ch)
 
-  // 航空导航经纬网格与极地圈刻度感
-  ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.055)' : 'rgba(48, 58, 68, 0.20)'
-  ctx.lineWidth = 1
-  for (let x = 0; x < cw; x += 64) {
-    ctx.beginPath()
-    ctx.moveTo(x, 0)
-    ctx.lineTo(x, ch)
-    ctx.stroke()
-  }
-  for (let y = 0; y < ch; y += 64) {
-    ctx.beginPath()
-    ctx.moveTo(0, y)
-    ctx.lineTo(cw, y)
-    ctx.stroke()
-  }
-
   const gwPt = project(GW.lat, GW.lon)
   const nodes = getProjectedNodes()
   renderedScreenNodes = nodes
+
+  drawCartographicAtlas(gwPt, nodes, isLight)
 
   // 先画所有待命航线，再画主用巡航航线（确保主用走廊与飞机处于顶层）
   const orderedRoutes = [
@@ -1594,8 +2004,14 @@ function resize() {
   const cv = canvasRef.value
   if (!stage || !cv) return
   dpr = window.devicePixelRatio || 1
+  const firstMeasure = cw === 0
   cw = stage.clientWidth
   ch = stage.clientHeight
+  const fitZ = computeDefaultZoom(cw)
+  defaultZoomRef.value = fitZ
+  if (firstMeasure || !isMapPanned.value) {
+    mapZoom.value = fitZ
+  }
   cv.width = Math.round(cw * dpr)
   cv.height = Math.round(ch * dpr)
   cv.style.width = cw + 'px'
@@ -1604,6 +2020,10 @@ function resize() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   renderTiles()
 }
+
+watch(theme, () => {
+  renderTiles()
+})
 
 /* HUD 显隐 */
 
@@ -1753,21 +2173,35 @@ onUnmounted(() => {
 
 <template>
   <div class="canvas-stage" ref="stageRef">
-    <!-- 深色地图瓦片 -->
+    <!-- 双层高精度地图底图：本地 4096x4096 Z=4 瞬时底衬 + @2x 视网膜高清瓦片渐显层 -->
     <div class="world-tiles">
       <img
         v-for="t in tiles"
         :key="t.key"
+        class="base-world-img"
         :src="currentMapUrl"
-        :style="{ left: t.left + 'px', top: t.top + 'px' }"
+        :style="{ left: t.left + 'px', top: t.top + 'px', width: t.size + 'px', height: t.size + 'px' }"
         alt=""
         decoding="async"
+      />
+      <img
+        v-for="ht in hiResTiles"
+        :key="ht.key"
+        class="retina-tile-img"
+        :class="{ loaded: loadedHiResKeys.has(ht.cacheKey) }"
+        :src="ht.url"
+        :style="{ left: ht.left + 'px', top: ht.top + 'px', width: ht.size + 'px', height: ht.size + 'px' }"
+        alt=""
+        decoding="async"
+        @load="markHiResLoaded(ht.cacheKey)"
       />
     </div>
 
     <canvas
       ref="canvasRef"
       class="bg-canvas"
+      @pointerdown="onMapPointerDown"
+      @wheel="onMapWheel"
       @mousemove="onCanvasMove"
       @mouseleave="hoverNodeId = null"
       @click="onCanvasClick"
@@ -2152,6 +2586,11 @@ onUnmounted(() => {
         <span><i style="background:var(--tier-cmi)"></i>机房</span>
         <span><i style="background:var(--tier-home)"></i>家宽</span>
       </div>
+      <div class="dock-zoom-group" role="group" aria-label="地图缩放">
+        <button type="button" class="dock-zoom-btn" title="缩小地图" @click="zoomOverviewBy(-0.35)">−</button>
+        <button type="button" class="dock-zoom-btn" title="放大地图" @click="zoomOverviewBy(0.35)">+</button>
+        <button v-if="isMapPanned" type="button" class="dock-zoom-btn reset" title="复位视角" @click="resetMapView">复位</button>
+      </div>
       <button
         class="dock-btn"
         :class="{ active: connPanelOpen }"
@@ -2184,15 +2623,23 @@ onUnmounted(() => {
   z-index: 1;
   pointer-events: none;
   opacity: 1;
+  filter: contrast(1.08) brightness(1.04);
 }
 
 .world-tiles img {
   position: absolute;
-  width: 2048px;
-  height: 2048px;
   max-width: none;
   user-select: none;
   pointer-events: none;
+}
+
+.retina-tile-img {
+  opacity: 0;
+  transition: opacity 0.28s ease;
+}
+
+.retina-tile-img.loaded {
+  opacity: 1;
 }
 
 .bg-canvas {
@@ -2200,6 +2647,7 @@ onUnmounted(() => {
   inset: 0;
   z-index: 2;
   display: block;
+  touch-action: none;
 }
 
 .vignette {
@@ -2208,33 +2656,33 @@ onUnmounted(() => {
   z-index: 3;
   pointer-events: none;
   background:
-    radial-gradient(1400px 800px at 50% 45%, transparent 45%, rgba(8, 12, 18, 0.26) 100%);
+    radial-gradient(1400px 800px at 50% 45%, transparent 52%, rgba(8, 12, 18, 0.22) 100%);
 }
 
-/* 顶部合并状态滚动条（全透明地图背景水印流） */
+/* 顶部合并状态滚动条（毛玻璃胶囊衬底，避免与高清地图标注互相干扰） */
 .top-ticker-bar {
   position: absolute;
-  left: 16px;
-  right: 16px;
+  left: 14px;
+  right: 14px;
   top: 10px;
   z-index: 20;
-  height: 26px;
+  height: 30px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 6px;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  padding: 0 12px;
+  background: rgba(16, 20, 26, 0.78);
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   font-size: var(--fs-xs);
   font-family: var(--mono);
   color: var(--ink-2);
-  opacity: 0.82;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
-  transition: opacity 0.18s ease;
+  opacity: 0.94;
+  text-shadow: none;
+  transition: opacity 0.18s ease, background 0.18s ease;
   overflow: hidden;
   cursor: pointer;
   user-select: none;
@@ -2242,9 +2690,8 @@ onUnmounted(() => {
 
 .top-ticker-bar:hover,
 .top-ticker-bar.paused {
-  background: transparent;
-  border: none;
-  box-shadow: none;
+  background: rgba(18, 23, 30, 0.88);
+  border-color: var(--line);
   opacity: 1;
 }
 
@@ -2673,35 +3120,70 @@ html[data-theme="light"] .dock-pill-flag {
   box-shadow: 0 0 0 0.7px rgba(15, 23, 42, 0.16);
 }
 
+.dock-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line-soft);
+}
+
+.dock-zoom-btn {
+  height: 20px;
+  min-width: 22px;
+  padding: 0 6px;
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.dock-zoom-btn:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.dock-zoom-btn.reset {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
 /* ---------------- 日间浅色主题覆盖 ---------------- */
 html[data-theme="light"] .canvas-stage {
-  background: #e8edf2;
+  background: #dce4ee;
 }
 
 html[data-theme="light"] .world-tiles {
-  filter: brightness(1.03) contrast(0.86) saturate(0.28);
-  opacity: 0.92;
+  filter: contrast(1.06) brightness(0.99) saturate(0.85);
+  opacity: 1;
 }
 
 html[data-theme="light"] .vignette {
-  background: radial-gradient(1200px 700px at 50% 45%, transparent 42%, rgba(148, 163, 184, 0.28) 100%);
+  background: radial-gradient(1300px 760px at 50% 45%, transparent 52%, rgba(148, 163, 184, 0.22) 100%);
 }
 
 html[data-theme="light"] .bottom-dock {
-  background: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.9);
   border-color: var(--line);
   box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
 }
 
-html[data-theme="light"] .top-ticker-bar,
+html[data-theme="light"] .top-ticker-bar {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: var(--line-soft);
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  text-shadow: none;
+}
+
 html[data-theme="light"] .top-ticker-bar:hover,
 html[data-theme="light"] .top-ticker-bar.paused {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
+  border-color: var(--line);
 }
 
 html[data-theme="light"] .brand-chip .dot {
