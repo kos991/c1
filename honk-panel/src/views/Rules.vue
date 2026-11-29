@@ -444,6 +444,25 @@ const configuredDevices = computed(() => {
   return Object.values(map)
 })
 
+const unconfiguredLanDevices = computed(() => {
+  const configured = configuredDevices.value
+  const macSet = new Set(configured.map((d) => d.mac?.toLowerCase()).filter(Boolean))
+  const ipSet = new Set(configured.map((d) => d.ip?.toLowerCase()).filter(Boolean))
+  return (lanDevices.value || []).filter((d) => {
+    const m = d.mac?.toLowerCase()
+    const ip = d.ip?.toLowerCase()
+    if (m && macSet.has(m)) return false
+    if (ip && ipSet.has(ip)) return false
+    return Boolean(m || ip)
+  })
+})
+
+async function quickAssignDevice(dev, outbound) {
+  const devId = dev.mac ? `mac:${dev.mac.toLowerCase()}` : `ip:${dev.ip.toLowerCase()}`
+  await setDeviceServiceRoute(devId, 'base', outbound || defaultProxyOutbound.value || 'Proxy')
+  expandedDevId.value = devId
+}
+
 // 为指定设备修改某个具体平台的走向（比如修改 Disney+ 走香港，Netflix 走台湾）
 async function setDeviceServiceRoute(devId, serviceKey, newOutbound) {
   if (busy.value || !routingSource.value) return
@@ -2108,9 +2127,49 @@ onMounted(async () => {
           </table>
         </div>
 
-        <div v-else class="empty-state" @click="openAddDeviceModal">
-          
+        <div v-else-if="!unconfiguredLanDevices.length" class="empty-state" @click="openAddDeviceModal">
           <span class="es-text">暂未配置设备专属分流，点击从在线设备列表中添加（支持 Disney+ 走香港、Netflix 走台湾等精准分流）</span>
+        </div>
+
+        <!-- UniFi 风格：局域网在线终端即点即配 -->
+        <div v-if="unconfiguredLanDevices.length" class="online-clients-box">
+          <div class="oc-head">
+            <span class="oc-title">局域网在线终端 ({{ unconfiguredLanDevices.length }})</span>
+            <button type="button" class="ghost-btn sm" :disabled="lanLoading" @click="loadLanDevices">
+              {{ lanLoading ? '扫描中…' : '刷新终端' }}
+            </button>
+          </div>
+          <div class="oc-grid">
+            <div v-for="d in unconfiguredLanDevices" :key="d.mac || d.ip" class="oc-row">
+              <div class="oc-info">
+                <span class="oc-dot"></span>
+                <span class="oc-ip mono">{{ d.ip || '—' }}</span>
+                <span v-if="d.mac" class="oc-mac mono">{{ d.mac }}</span>
+                <span v-if="d.conns" class="oc-conns mono">{{ d.conns }} 连接</span>
+              </div>
+              <div class="oc-actions">
+                <select
+                  class="clean-select sm"
+                  :disabled="!!busy"
+                  :aria-label="`为 ${d.ip || d.mac} 选择默认出口`"
+                  @change="$event.target.value && quickAssignDevice(d, $event.target.value)"
+                >
+                  <option value="">快速指派出口…</option>
+                  <option :value="defaultProxyOutbound">全局代理 ({{ defaultProxyOutbound }})</option>
+                  <option value="direct">全部直连</option>
+                  <option v-for="opt in targetNodeOptions" :key="opt.value" :value="opt.value">
+                    {{ opt.label }}
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  class="ghost-btn sm"
+                  :disabled="!!busy"
+                  @click="openAddDeviceModal(); onSelectDevice(d)"
+                >配置细分</button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -5031,4 +5090,75 @@ html[data-theme="light"] .test-verdict {
     margin: 0 12px 12px;
   }
 }
+.online-clients-box {
+  margin-top: 12px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+}
+
+.oc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.oc-title {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.oc-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--subtle-fill);
+  flex-wrap: wrap;
+}
+
+.oc-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.oc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+
+.oc-ip {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.oc-mac,
+.oc-conns {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.oc-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 </style>

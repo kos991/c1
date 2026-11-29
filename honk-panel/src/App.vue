@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore, useDataStore } from './store'
 import { theme, toggleTheme, consoleTitle, setConsoleTitle } from './theme'
@@ -10,8 +10,58 @@ const data = useDataStore()
 const route = useRoute()
 const router = useRouter()
 const navOpen = ref(false)
+const cmdOpen = ref(false)
+const cmdQuery = ref('')
+const cmdInputEl = ref(null)
 const isLight = computed(() => theme.value === 'light')
 const themeLabel = computed(() => (isLight.value ? '切换深色模式' : '切换白天模式'))
+
+const cmdItems = computed(() => {
+  const q = cmdQuery.value.trim().toLowerCase()
+  const items = [
+    { id: 'nav-overview', group: '页面', label: '概览拓扑', run: () => router.push('/overview') },
+    { id: 'nav-nodes', group: '页面', label: '节点管理', run: () => router.push('/nodes') },
+    { id: 'nav-rules', group: '页面', label: '设备分流', run: () => router.push('/rules') },
+    { id: 'nav-dns', group: '页面', label: 'DNS 调度与解析', run: () => router.push('/dns') },
+    { id: 'nav-settings', group: '页面', label: '系统设置', run: () => router.push('/settings') },
+    { id: 'act-theme', group: '操作', label: themeLabel.value, run: () => toggleTheme() },
+    { id: 'act-refresh', group: '操作', label: '刷新网关状态', run: () => data.refreshAll() },
+  ]
+  for (const n of data.realNodes || []) {
+    if (!n?.name) continue
+    items.push({
+      id: `node-${n.id}`,
+      group: '切换节点',
+      label: `切换主出口 → ${n.name}`,
+      active: n.id === data.activeNode?.id,
+      run: () => data.selectNode(n.id),
+    })
+  }
+  if (!q) return items
+  return items.filter((it) => it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q))
+})
+
+function openCmdPalette() {
+  if (!auth.authed || isLogin.value) return
+  cmdQuery.value = ''
+  cmdOpen.value = true
+  nextTick(() => cmdInputEl.value?.focus?.())
+}
+
+function runCmdItem(item) {
+  cmdOpen.value = false
+  item?.run?.()
+}
+
+function handleGlobalKeydown(e) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    if (cmdOpen.value) cmdOpen.value = false
+    else openCmdPalette()
+  } else if (e.key === 'Escape' && cmdOpen.value) {
+    cmdOpen.value = false
+  }
+}
 
 const nav = [
   { path: '/overview', label: '概览' },
@@ -86,11 +136,21 @@ watch(
 )
 
 onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleGlobalKeydown)
+  }
   fetchUiMeta()
     .then((meta) => {
       if (meta?.console_title) setConsoleTitle(meta.console_title)
     })
     .catch(() => {})
+})
+
+onUnmounted(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleGlobalKeydown)
+  }
+  stopPolling()
 })
 
 function clearNetConfirmBanner() {
@@ -214,6 +274,12 @@ onUnmounted(() => {
       </nav>
 
       <div class="side-foot">
+        <button class="icon-btn" title="快捷命令 (Ctrl+K)" data-label="命令 (Ctrl+K)" @click="openCmdPalette">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+        </button>
         <span class="status-dot-wrap" :data-label="healthState === 'ok' ? '运行中 · ' + activeNode : '状态待确认'">
           <span class="status-dot" :class="healthState"></span>
         </span>
@@ -264,6 +330,33 @@ onUnmounted(() => {
       <div v-if="data.error" class="alert" style="margin: 12px 16px 0">{{ data.error }}</div>
       <router-view />
     </main>
+
+    <div v-if="cmdOpen" class="cmd-backdrop" @click="cmdOpen = false">
+      <div class="cmd-box" role="dialog" aria-modal="true" aria-label="快捷命令面板" @click.stop>
+        <input
+          ref="cmdInputEl"
+          v-model="cmdQuery"
+          type="text"
+          class="cmd-input"
+          placeholder="搜索页面、节点或快捷操作… (Esc 关闭)"
+          @keydown.enter.prevent="cmdItems.length && runCmdItem(cmdItems[0])"
+        />
+        <div class="cmd-list">
+          <button
+            v-for="item in cmdItems"
+            :key="item.id"
+            type="button"
+            class="cmd-item"
+            @click="runCmdItem(item)"
+          >
+            <span class="cmd-group">{{ item.group }}</span>
+            <span class="cmd-label">{{ item.label }}</span>
+            <span v-if="item.active" class="cmd-active">当前</span>
+          </button>
+          <div v-if="!cmdItems.length" class="cmd-empty">无匹配命令</div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -719,5 +812,88 @@ html[data-theme="light"] .icon-btn:hover:not(:disabled) {
     min-height: 0;
     padding-bottom: 0;
   }
+}
+
+.cmd-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 990;
+  background: rgba(8, 10, 12, 0.56);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 14vh;
+}
+
+.cmd-box {
+  width: min(520px, calc(100vw - 32px));
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-elevated);
+  overflow: hidden;
+}
+
+.cmd-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: none;
+  border-bottom: 1px solid var(--line-soft);
+  background: transparent;
+  padding: 13px 16px;
+  font-size: var(--fs-md);
+  color: var(--ink);
+  outline: none;
+}
+
+.cmd-list {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cmd-item:hover {
+  background: var(--subtle-hover);
+}
+
+.cmd-group {
+  font-size: var(--fs-2xs);
+  color: var(--ink-3);
+  min-width: 52px;
+}
+
+.cmd-label {
+  flex: 1 1 auto;
+}
+
+.cmd-active {
+  font-size: var(--fs-2xs);
+  color: var(--ok);
+}
+
+.cmd-empty {
+  padding: 18px;
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
 }
 </style>
