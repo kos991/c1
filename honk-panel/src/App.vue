@@ -93,12 +93,52 @@ onMounted(() => {
     .catch(() => {})
 })
 
+function clearNetConfirmBanner() {
+  data.clearNetworkConfirmToast()
+}
+
+let netConfirmAutoHideTimer = null
+watch(
+  () => data.networkConfirmToast,
+  (toast) => {
+    if (netConfirmAutoHideTimer) {
+      clearTimeout(netConfirmAutoHideTimer)
+      netConfirmAutoHideTimer = null
+    }
+    if (toast && (toast.kind === 'ok' || toast.kind === 'warn')) {
+      netConfirmAutoHideTimer = setTimeout(() => {
+        data.clearNetworkConfirmToast()
+      }, 9000)
+    }
+  }
+)
+
 onUnmounted(() => {
   stopPolling()
+  if (netConfirmAutoHideTimer) {
+    clearTimeout(netConfirmAutoHideTimer)
+    netConfirmAutoHideTimer = null
+  }
 })
 </script>
 
 <template>
+  <div
+    v-if="data.networkConfirmToast"
+    class="global-net-toast"
+    :class="data.networkConfirmToast.kind"
+    role="status"
+  >
+    <span class="global-net-toast-dot"></span>
+    <span class="global-net-toast-text">{{ data.networkConfirmToast.text }}</span>
+    <button
+      type="button"
+      class="global-net-toast-close"
+      aria-label="关闭提示"
+      @click="clearNetConfirmBanner"
+    >×</button>
+  </div>
+
   <div v-if="isLogin" class="login-shell">
     <router-view />
   </div>
@@ -249,6 +289,82 @@ onUnmounted(() => {
   -webkit-overflow-scrolling: touch;
   position: relative;
   background: #e8edf2;
+}
+
+.global-net-toast {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2000;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 9px 12px 9px 14px;
+  border-radius: 10px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  box-shadow: var(--shadow-elevated);
+}
+
+.global-net-toast.ok {
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--line));
+}
+
+.global-net-toast.warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+}
+
+.global-net-toast.bad {
+  border-color: color-mix(in srgb, var(--bad) 55%, var(--line));
+}
+
+.global-net-toast-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--accent);
+}
+
+.global-net-toast.ok .global-net-toast-dot {
+  background: var(--ok);
+}
+
+.global-net-toast.warn .global-net-toast-dot {
+  background: var(--warn);
+}
+
+.global-net-toast.bad .global-net-toast-dot {
+  background: var(--bad);
+}
+
+.global-net-toast-text {
+  line-height: 1.4;
+}
+
+.global-net-toast-close {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.global-net-toast-close:hover {
+  background: var(--subtle-fill);
+  color: var(--ink);
 }
 
 /* ---------- 左侧图标导轨 ---------- */

@@ -578,3 +578,87 @@ test('updateSysDnsEngineCnIp and applySysTuneExtras call expected endpoints and 
   }
 })
 
+test('sys network APIs call expected endpoints, methods, auth, and bodies', async () => {
+  const env = installMockEnv((url) => {
+    const s = String(url)
+    if (s.endsWith('/sys/network')) {
+      return {
+        status: 200,
+        body: {
+          backend: 'ifupdown',
+          supported: true,
+          interface: 'ens192',
+          method: 'static',
+          address: '192.168.8.41/24',
+          gateway: '192.168.8.2',
+          pending: null,
+        },
+      }
+    }
+    if (s.endsWith('/sys/network/apply')) {
+      return {
+        status: 200,
+        body: { ok: true, dry_run: true, interface: 'ens192', before: 'a', after: 'b' },
+      }
+    }
+    if (s.endsWith('/sys/network/confirm')) {
+      return { status: 200, body: { ok: true } }
+    }
+    if (s.endsWith('/sys/network/rollback')) {
+      return { status: 200, body: { ok: true } }
+    }
+    return { status: 404 }
+  })
+
+  try {
+    const info = await sys.getSysNetwork()
+    assert.equal(info.backend, 'ifupdown')
+    assert.equal(info.supported, true)
+    assert.equal(env.calls[0].url, 'http://127.0.0.1:9528/sys/network')
+    assert.equal(env.calls[0].init.method, 'GET')
+    assert.equal(env.calls[0].init.headers.Authorization, 'Bearer sys-test-token')
+
+    const dry = await sys.applySysNetwork({
+      interface: 'ens192',
+      address: '192.168.8.50/24',
+      gateway: '192.168.8.2',
+      dryRun: true,
+    })
+    assert.equal(dry.dry_run, true)
+    assert.equal(env.calls[1].url, 'http://127.0.0.1:9528/sys/network/apply')
+    assert.equal(env.calls[1].init.method, 'POST')
+    assert.equal(env.calls[1].init.headers.Authorization, 'Bearer sys-test-token')
+    assert.deepEqual(JSON.parse(env.calls[1].init.body), {
+      interface: 'ens192',
+      address: '192.168.8.50/24',
+      gateway: '192.168.8.2',
+      dry_run: true,
+    })
+
+    // Confirm with Bearer auth (no nonce)
+    const confirmedAuth = await sys.confirmSysNetwork()
+    assert.equal(confirmedAuth.ok, true)
+    assert.equal(env.calls[2].url, 'http://127.0.0.1:9528/sys/network/confirm')
+    assert.equal(env.calls[2].init.method, 'POST')
+    assert.equal(env.calls[2].init.headers.Authorization, 'Bearer sys-test-token')
+    assert.deepEqual(JSON.parse(env.calls[2].init.body), {})
+
+    // Confirm with one-time nonce (must NOT require/send Authorization header)
+    const confirmedNonce = await sys.confirmSysNetwork({ nonce: 'deadbeef01' })
+    assert.equal(confirmedNonce.ok, true)
+    assert.equal(env.calls[3].url, 'http://127.0.0.1:9528/sys/network/confirm')
+    assert.equal(env.calls[3].init.method, 'POST')
+    assert.equal(env.calls[3].init.headers.Authorization, undefined)
+    assert.deepEqual(JSON.parse(env.calls[3].init.body), { nonce: 'deadbeef01' })
+
+    const rolled = await sys.rollbackSysNetwork()
+    assert.equal(rolled.ok, true)
+    assert.equal(env.calls[4].url, 'http://127.0.0.1:9528/sys/network/rollback')
+    assert.equal(env.calls[4].init.method, 'POST')
+    assert.equal(env.calls[4].init.headers.Authorization, 'Bearer sys-test-token')
+  } finally {
+    env.restore()
+  }
+})
+
+

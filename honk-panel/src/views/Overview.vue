@@ -23,6 +23,7 @@ const gatewayHost = computed(() => {
 const hoverNodeId = ref(null)
 const switchToast = ref('')
 let toastTimer = null
+const showEmptyNodesGuide = computed(() => data.nodesLoaded && data.realNodes.length === 0)
 
 async function quickSwitch(node) {
   if (!node || node.id === data.activeNodeId) return
@@ -1891,6 +1892,18 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- 空节点引导提示条 -->
+    <div v-if="showEmptyNodesGuide" class="empty-nodes-banner" role="status">
+      <div class="enb-body">
+        <span class="enb-dot" aria-hidden="true"></span>
+        <span class="enb-text">尚未配置任何代理节点：国内与局域网流量正常直连，海外流量暂不可用。前往「节点」添加节点或导入订阅。</span>
+      </div>
+      <div class="enb-actions">
+        <button type="button" class="enb-btn primary" @click="router.push('/nodes')">前往「节点」</button>
+        <button type="button" class="enb-btn" @click="router.push({ path: '/nodes', query: { sub: '1' } })">导入订阅</button>
+      </div>
+    </div>
+
     <!-- 活跃连接 / 最近流记录 (Flows) 浮层面板 -->
     <aside v-if="connPanelOpen" class="conn-inspector" @click.stop>
       <div class="ci-head">
@@ -3365,6 +3378,79 @@ html[data-theme="light"] .ndot.bad {
 
   .ci-body {
     max-height: calc(55vh - 64px);
+  }
+}
+
+.empty-nodes-banner {
+  position: absolute;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  width: min(760px, calc(100% - 32px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid color-mix(in srgb, var(--warn) 48%, var(--line));
+  box-shadow: var(--shadow-elevated);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.enb-body {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.enb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--warn);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--warn) 70%, transparent);
+}
+
+.enb-text {
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.enb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.enb-btn {
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .empty-nodes-banner {
+    top: calc(84px + env(safe-area-inset-top));
+    width: calc(100% - 20px);
+    padding: 9px 12px;
+  }
+
+  .enb-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 </style>

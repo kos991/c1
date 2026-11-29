@@ -65,6 +65,10 @@ Routes served:
   - `GET /sys/tune` — current TCP sysctl values, host CPU/RAM, and active tuning profile
   - `POST /sys/tune/apply` — render/apply TCP sysctl tuning (`profile`, `bandwidth_mbps`, `rtt_ms`, `cc`, `qdisc`, `dry_run`)
   - `POST /sys/tune/rollback` — restore latest sysctl backup or remove `/etc/sysctl.d/99-honk-tcp.conf` and reload sysctl
+  - `GET /sys/network` — inspect detected network backend (`ifupdown` supported), configured/runtime IPv4 address & gateway, and pending switch state
+  - `POST /sys/network/apply` — preview (`dry_run`) or apply static IPv4 CIDR/gateway change on Debian `ifupdown` with 60s auto-rollback protection and one-time confirm nonce
+  - `POST /sys/network/confirm` — confirm pending network change using Bearer auth or one-time `{"nonce":"..."}`
+  - `POST /sys/network/rollback` — immediately roll back pending network change
 
 ### 3. Host Diagnostics (`doctor`)
 

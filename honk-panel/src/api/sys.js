@@ -335,6 +335,46 @@ export function updateSysNetbirdConfig(body = {}) {
   })
 }
 
+export function getSysNetwork() {
+  return sysRequest('/sys/network', { method: 'GET', auth: true, timeoutMs: 10_000 })
+}
+
+export function applySysNetwork({ interface: iface, address, gateway, dryRun, dry_run } = {}) {
+  const payload = {}
+  if (iface !== undefined && iface !== null && String(iface).trim() !== '') {
+    payload.interface = String(iface).trim()
+  }
+  if (address !== undefined) payload.address = String(address).trim()
+  if (gateway !== undefined) payload.gateway = String(gateway).trim()
+  const resolvedDryRun = dryRun !== undefined ? dryRun : dry_run
+  if (resolvedDryRun !== undefined) payload.dry_run = Boolean(resolvedDryRun)
+  return sysRequest('/sys/network/apply', {
+    method: 'POST',
+    body: payload,
+    auth: true,
+    timeoutMs: 20_000,
+  })
+}
+
+export function confirmSysNetwork({ nonce } = {}) {
+  const cleanNonce = typeof nonce === 'string' ? nonce.trim() : ''
+  const hasNonce = cleanNonce.length > 0
+  return sysRequest('/sys/network/confirm', {
+    method: 'POST',
+    body: hasNonce ? { nonce: cleanNonce } : {},
+    auth: !hasNonce,
+    timeoutMs: 15_000,
+  })
+}
+
+export function rollbackSysNetwork() {
+  return sysRequest('/sys/network/rollback', {
+    method: 'POST',
+    auth: true,
+    timeoutMs: 20_000,
+  })
+}
+
 export async function downloadSysBackup() {
   let res
   try {

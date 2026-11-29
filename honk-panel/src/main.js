@@ -2,8 +2,9 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
-import { useAuthStore } from './store'
+import { useAuthStore, useDataStore } from './store'
 import { initTheme } from './theme'
+import { extractNetworkConfirmNonce } from './networkConfig'
 import './style.css'
 
 import Overview from './views/Overview.vue'
@@ -34,10 +35,16 @@ document.documentElement.classList.toggle('compact', localStorage.getItem('honk.
 const app = createApp(App)
 app.use(pinia)
 
+const auth = useAuthStore(pinia)
+const data = useDataStore(pinia)
+const confirmNonce = typeof window !== 'undefined' ? extractNetworkConfirmNonce(window.location.search) : ''
+if (confirmNonce) {
+  data.confirmNetworkWithNonce(confirmNonce)
+}
+
 // honk UI hosting rewrites unknown paths to /ui/, so a hash router keeps
 // deep links working without any server-side rules.
 router.beforeEach((to) => {
-  const auth = useAuthStore(pinia)
   if (!to.meta.public && !auth.authed) return '/login'
   if (to.path === '/login' && auth.authed) return '/overview'
   return true

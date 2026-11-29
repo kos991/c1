@@ -1,8 +1,32 @@
 import { defineStore } from 'pinia'
 import * as api from './api/honk.js'
+import { confirmSysNetwork } from './api/sys.js'
 import { getNodesGeo } from './api/trace.js'
 import { extractNodesFromConfig } from './nodePresentation.js'
 import { isMistgatePlaceholderNode } from './management-draft.js'
+import { stripNetworkConfirmFromUrl } from './networkConfig.js'
+
+export function isRealProxyNode(node) {
+  if (!node || typeof node !== 'object') return false
+  const proto = String(node.protocol || node.kind || '').trim().toLowerCase()
+  const name = String(node.name || '').trim().toLowerCase()
+  const id = String(node.id || '').trim().toLowerCase()
+  if (
+    proto === 'direct' ||
+    proto === 'block' ||
+    proto === 'reject' ||
+    name === 'direct' ||
+    name === 'block' ||
+    name === 'reject' ||
+    id === 'direct' ||
+    id === 'block' ||
+    id === 'reject'
+  ) {
+    return false
+  }
+  if (node.name && isMistgatePlaceholderNode(node.name)) return false
+  return true
+}
 
 const NODE_GEO_STORAGE_KEY = 'honk' + '.' + 'nodeGeo'
 
@@ -435,6 +459,8 @@ export const useDataStore = defineStore('data', {
     memory: null,
     outbounds: [],
     nodes: [],
+    nodesLoaded: false,
+    networkConfirmToast: null,
     nodeGeo: loadCachedNodeGeo(),
     _geoInFlight: false,
     _geoFetchedSig: '',
@@ -498,8 +524,7 @@ export const useDataStore = defineStore('data', {
     lifecycleState(state) {
       return state.runtime?.lifecycle?.state || 'running'
     },
-    realNodes: (state) =>
-      state.nodes.filter((n) => n.protocol !== 'direct' && n.protocol !== 'block'),
+    realNodes: (state) => state.nodes.filter(isRealProxyNode),
     activeGroup: (state) =>
       state.groups.find((g) => g.name === 'Proxy') || state.groups[0] || null,
     activeNodeId(state) {
@@ -539,6 +564,7 @@ export const useDataStore = defineStore('data', {
       }
       if (nds.status === 'fulfilled' && nds.value?.nodes) {
         this.nodes = nds.value.nodes
+        this.nodesLoaded = true
         this._maybeRefreshNodeGeo()
       }
       this.lastUpdated = new Date()
@@ -593,8 +619,63 @@ export const useDataStore = defineStore('data', {
     async refreshNodes(options = {}) {
       const d = await api.nodes()
       this.nodes = d?.nodes || []
+      this.nodesLoaded = true
       if (!options?.skipGeo) {
         this._maybeRefreshNodeGeo()
+      }
+    },
+    clearNetworkConfirmToast() {
+      this.networkConfirmToast = null
+    },
+    async confirmNetworkWithNonce(
+      nonce,
+      {
+        confirmFn = confirmSysNetwork,
+        historyObj = typeof window !== 'undefined' ? window.history : null,
+        getHref = () => (typeof window !== 'undefined' ? window.location.href : ''),
+      } = {}
+    ) {
+      const cleanNonce = typeof nonce === 'string' ? nonce.trim() : ''
+      if (!cleanNonce) return null
+      this.networkConfirmToast = {
+        kind: 'info',
+        text: '正在通过一次性令牌确认网络地址变更…',
+      }
+      try {
+        const res = await confirmFn({ nonce: cleanNonce })
+        this.networkConfirmToast = {
+          kind: 'ok',
+          text: '网络地址变更已确认保留，60 秒自动回滚已取消',
+        }
+        return res
+      } catch (err) {
+        if (err?.status === 409 || err?.code === 'no_pending') {
+          this.networkConfirmToast = {
+            kind: 'warn',
+            text: '网络变更已确认或已自动回滚，当前无待确认的变更',
+          }
+        } else if (err?.status === 401) {
+          this.networkConfirmToast = {
+            kind: 'bad',
+            text: '确认令牌无效或已过期，请登录后核对网络配置',
+          }
+        } else {
+          this.networkConfirmToast = {
+            kind: 'bad',
+            text: `网络地址确认失败：${err?.message || '未知错误'}`,
+          }
+        }
+        return null
+      } finally {
+        try {
+          const curHref = getHref()
+          const cleaned = stripNetworkConfirmFromUrl(curHref)
+          if (cleaned && cleaned !== curHref && historyObj?.replaceState) {
+            historyObj.replaceState(null, '', cleaned)
+          }
+        } catch {
+          // ignore history errors
+        }
       }
     },
     async refreshGroups() {

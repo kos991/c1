@@ -52,6 +52,7 @@ const msgKind = ref('ok')
 let msgTimer = null
 
 const activeId = computed(() => data.activeNodeId)
+const showEmptyNodesGuide = computed(() => data.nodesLoaded && data.realNodes.length === 0)
 
 const subDrawerOpen = ref(false)
 const sysHealth = ref(null)
@@ -1272,6 +1273,17 @@ onBeforeUnmount(() => {
         <button class="primary" @click="showAdd = !showAdd">
           {{ showAdd ? '取消' : '添加节点' }}
         </button>
+      </div>
+    </div>
+
+    <div v-if="showEmptyNodesGuide" class="empty-nodes-banner" role="status">
+      <div class="enb-body">
+        <span class="enb-dot" aria-hidden="true"></span>
+        <span class="enb-text">尚未配置任何代理节点：国内与局域网流量正常直连，海外流量暂不可用。前往「节点」添加节点或导入订阅。</span>
+      </div>
+      <div class="enb-actions">
+        <button type="button" class="primary" @click="showAdd = true">添加节点</button>
+        <button type="button" @click="openSubDrawer">导入订阅</button>
       </div>
     </div>
 
@@ -4595,5 +4607,50 @@ html[data-theme="light"] .seg {
     font-size: 16px;
     min-height: 40px;
   }
+}
+
+.empty-nodes-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 10%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--warn) 44%, var(--line-soft));
+  box-shadow: var(--card-shadow);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.enb-body {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.enb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--warn);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--warn) 70%, transparent);
+}
+
+.enb-text {
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.enb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 </style>

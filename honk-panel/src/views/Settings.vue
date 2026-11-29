@@ -14,6 +14,7 @@ import MosdnsEngineCard from '../components/MosdnsEngineCard.vue'
 import UpgradeCenterDrawer from '../components/UpgradeCenterDrawer.vue'
 import ClientTraceDrawer from '../components/ClientTraceDrawer.vue'
 import NetbirdDrawer from '../components/NetbirdDrawer.vue'
+import NetworkAddressCard from '../components/NetworkAddressCard.vue'
 import { computeUpgradeSummary } from '../topologyModel'
 import {
   readManagementDraft,
@@ -120,6 +121,13 @@ const sysDoctor = ref(null)
 const sysKernel = ref(null)
 const sysTune = ref(null)
 const sysDnsEngine = ref(null)
+const sysNetwork = ref(null)
+const sysNetworkPending = ref(null)
+const sysNetworkRemainingSec = ref(0)
+const sysNetworkConfirmUrl = ref('')
+let networkDeadlineMs = 0
+let networkCountdownTimer = null
+let networkRefreshTimeout = null
 const sysMetrics = ref(null)
 const runtimeMemInfo = ref(null)
 const sysServiceStatus = ref(null)
@@ -876,15 +884,102 @@ function syncTuneDraftsFromStatus(tune, { force = false } = {}) {
   }
 }
 
+function stopNetworkCountdown() {
+  if (networkCountdownTimer) {
+    clearInterval(networkCountdownTimer)
+    networkCountdownTimer = null
+  }
+  if (networkRefreshTimeout) {
+    clearTimeout(networkRefreshTimeout)
+    networkRefreshTimeout = null
+  }
+}
+
+function syncSysNetworkState(info, { confirmUrl } = {}) {
+  sysNetwork.value = info || null
+  const pending = info?.pending || null
+  if (!pending) {
+    sysNetworkPending.value = null
+    sysNetworkRemainingSec.value = 0
+    sysNetworkConfirmUrl.value = ''
+    stopNetworkCountdown()
+    return
+  }
+  sysNetworkPending.value = pending
+  if (confirmUrl !== undefined) {
+    sysNetworkConfirmUrl.value = confirmUrl || ''
+  }
+  let sec = Number(pending.remaining_sec)
+  if (!Number.isFinite(sec) && pending.deadline) {
+    sec = Math.ceil((Date.parse(pending.deadline) - Date.now()) / 1000)
+  }
+  if (!Number.isFinite(sec)) sec = 60
+  sec = Math.max(0, Math.ceil(sec))
+  networkDeadlineMs = Date.now() + sec * 1000
+  sysNetworkRemainingSec.value = sec
+  stopNetworkCountdown()
+  if (sec > 0) {
+    networkCountdownTimer = setInterval(() => {
+      const left = Math.max(0, Math.ceil((networkDeadlineMs - Date.now()) / 1000))
+      sysNetworkRemainingSec.value = left
+      if (left <= 0) {
+        stopNetworkCountdown()
+        networkRefreshTimeout = setTimeout(() => {
+          refreshSysNetworkOnly()
+        }, 1500)
+      }
+    }, 500)
+  }
+}
+
+async function refreshSysNetworkOnly() {
+  try {
+    const info = await sysApi.getSysNetwork()
+    if (info) syncSysNetworkState(info)
+  } catch {
+    // ignore refresh error when host is switching IP
+  }
+}
+
+function handleNetworkApplied(res) {
+  if (res?.pending) {
+    syncSysNetworkState(
+      { ...(sysNetwork.value || {}), pending: res.pending },
+      { confirmUrl: res.confirm_url || '' }
+    )
+  } else {
+    refreshSysNetworkOnly()
+  }
+}
+
+function handleNetworkConfirmed() {
+  stopNetworkCountdown()
+  sysNetworkPending.value = null
+  sysNetworkRemainingSec.value = 0
+  sysNetworkConfirmUrl.value = ''
+  refreshSysNetworkOnly()
+  notify('网络地址变更已确认保留')
+}
+
+function handleNetworkRolledBack() {
+  stopNetworkCountdown()
+  sysNetworkPending.value = null
+  sysNetworkRemainingSec.value = 0
+  sysNetworkConfirmUrl.value = ''
+  refreshSysNetworkOnly()
+  notify('网络配置已回滚至原地址')
+}
+
 async function loadSysDetails() {
   sysLoading.value = true
   try {
-    const [doc, kern, tune, job, dnsEng] = await Promise.all([
+    const [doc, kern, tune, job, dnsEng, netInfo] = await Promise.all([
       sysApi.getSysDoctor().catch(() => null),
       sysApi.getSysKernel().catch(() => null),
       sysApi.getSysTune().catch(() => null),
       sysApi.getSysKernelUpgradeStatus().catch(() => null),
       sysApi.getSysDnsEngine().catch(() => null),
+      sysApi.getSysNetwork().catch(() => null),
     ])
     if (doc) {
       sysDoctor.value = doc
@@ -903,6 +998,9 @@ async function loadSysDetails() {
     }
     if (dnsEng) {
       sysDnsEngine.value = dnsEng
+    }
+    if (netInfo) {
+      syncSysNetworkState(netInfo)
     }
     if (job && job.status && job.status !== 'idle') {
       applyKernelJobSnapshot(job, { isInitialResume: true })
@@ -3050,6 +3148,7 @@ onUnmounted(() => {
   stopLogStream()
   abortSystemLogFetch()
   stopKernelUpgradePolling()
+  stopNetworkCountdown()
   if (titleClickTimer) {
     clearTimeout(titleClickTimer)
     titleClickTimer = null
@@ -3065,7 +3164,7 @@ onUnmounted(() => {
   <div
     ref="appEl"
     class="content st-page st-topo-page hp-app"
-    :class="{ 'is-css-fullscreen': cssFullscreenFallback }"
+    :class="{ 'is-css-fullscreen': cssFullscreenFallback, 'has-debug-bar': debugMode }"
   >
     <!-- 统一页面顶栏（极简日常视图 + 隐藏调试入口） -->
     <header class="page-head st-page-head">
@@ -3094,6 +3193,15 @@ onUnmounted(() => {
       </div>
 
       <div class="page-actions st-page-actions">
+        <button
+          v-if="sysNetworkPending"
+          type="button"
+          class="st-btn st-head-btn warn-btn mono"
+          title="点击查看网络变更确认倒计时"
+          @click="openDrawer(debugMode ? 'console' : 'basic')"
+        >
+          <span>待确认网络变更 · {{ sysNetworkRemainingSec }}s</span>
+        </button>
         <button
           v-if="debugMode"
           type="button"
@@ -4497,12 +4605,25 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <!-- 抽屉：维护与控制台（系统维护 + 界面偏好 + 账号会话） -->
+    <!-- 抽屉：维护与控制台（网络地址 + 系统维护 + 界面偏好 + 账号会话） -->
     <div
       v-else-if="debugMode && activeDrawer === 'console'"
       id="st-panel-console"
       class="st-console-grid"
     >
+      <NetworkAddressCard
+        :sys-available="sysAvailable"
+        :network-info="sysNetwork"
+        :loading="sysLoading"
+        :pending="sysNetworkPending"
+        :remaining-sec="sysNetworkRemainingSec"
+        :confirm-url="sysNetworkConfirmUrl"
+        @applied="handleNetworkApplied"
+        @confirmed="handleNetworkConfirmed"
+        @rolled-back="handleNetworkRolledBack"
+        @refresh="refreshSysNetworkOnly"
+      />
+
       <section class="st-card st-maint-card">
         <div class="st-card-head">
           <div>
@@ -4751,6 +4872,19 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+
+      <NetworkAddressCard
+        :sys-available="sysAvailable"
+        :network-info="sysNetwork"
+        :loading="sysLoading"
+        :pending="sysNetworkPending"
+        :remaining-sec="sysNetworkRemainingSec"
+        :confirm-url="sysNetworkConfirmUrl"
+        @applied="handleNetworkApplied"
+        @confirmed="handleNetworkConfirmed"
+        @rolled-back="handleNetworkRolledBack"
+        @refresh="refreshSysNetworkOnly"
+      />
 
       <div class="st-native-section">
         <div class="st-native-group-head">
@@ -7287,7 +7421,7 @@ html[data-theme="light"] .st-page.st-topo-page.hp-app {
 
 .st-page.st-topo-page.hp-app:fullscreen .st-debug-bar,
 .st-page.st-topo-page.hp-app.is-css-fullscreen .st-debug-bar {
-  margin: 0 18px 10px;
+  margin: 68px 18px 8px;
 }
 
 .st-page.st-topo-page.hp-app:fullscreen .st-canvas-wrap,
@@ -7623,17 +7757,25 @@ html[data-theme="light"] .st-head-btn {
 }
 
 .st-debug-bar {
+  position: relative;
+  z-index: 21;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  margin-bottom: 14px;
+  margin: 74px 20px 8px;
   border-radius: 10px;
   border: 1px dashed color-mix(in srgb, var(--warn) 45%, var(--line));
   background: color-mix(in srgb, var(--warn) 6%, var(--card-bg));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   flex-shrink: 0;
   flex-wrap: wrap;
+}
+
+.st-page.has-debug-bar .st-host-hud {
+  top: 12px;
 }
 
 .st-debug-tag {

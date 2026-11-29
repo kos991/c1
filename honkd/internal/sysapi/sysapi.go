@@ -21,6 +21,7 @@ import (
 	"honkd/internal/kernel"
 	"honkd/internal/logging"
 	"honkd/internal/mosdns"
+	"honkd/internal/network"
 	"honkd/internal/service"
 	"honkd/internal/tune"
 	"honkd/internal/version"
@@ -68,6 +69,7 @@ type Config struct {
 	Verifier       *auth.Verifier
 	ServiceMgr     *service.Manager
 	MosdnsMgr      *mosdns.Manager
+	NetworkMgr     *network.Manager
 	FetchClient       *http.Client // optional custom transport/client for subscription fetch
 	KernelUpgrader    func(kernel.UpgradeOptions) (*kernel.UpgradeResult, error)
 	TuneProber        func(context.Context) tune.ProbeResult
@@ -124,6 +126,15 @@ func New(cfg Config) *Handler {
 			HonkServiceMgr:  cfg.ServiceMgr,
 		})
 	}
+	if cfg.NetworkMgr == nil {
+		cfg.NetworkMgr = network.NewManager(network.ManagerOptions{
+			ConfigDir:       cfg.ConfigDir,
+			DataDir:         cfg.DataDir,
+			HonkServiceName: cfg.ServiceName,
+			HonkServiceMgr:  cfg.ServiceMgr,
+			Logger:          cfg.Logger,
+		})
+	}
 	if cfg.JournalReader == nil {
 		cfg.JournalReader = logging.ReadJournald
 	}
@@ -176,6 +187,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("/sys/dns-engine/flush", protect(http.HandlerFunc(h.handleDNSEngineFlush)))
 	mux.Handle("/sys/dns-engine/warmup", protect(http.HandlerFunc(h.handleDNSEngineWarmup)))
 	mux.Handle("/sys/dns-engine/update-cn-ip", protect(http.HandlerFunc(h.handleDNSEngineUpdateCNIP)))
+	mux.Handle("/sys/network", protect(http.HandlerFunc(h.handleNetworkStatus)))
+	mux.Handle("/sys/network/apply", protect(http.HandlerFunc(h.handleNetworkApply)))
+	mux.HandleFunc("/sys/network/confirm", h.handleNetworkConfirm)
+	mux.Handle("/sys/network/rollback", protect(http.HandlerFunc(h.handleNetworkRollback)))
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {

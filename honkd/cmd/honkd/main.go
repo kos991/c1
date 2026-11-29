@@ -25,6 +25,7 @@ import (
 	"honkd/internal/kernel"
 	"honkd/internal/logging"
 	"honkd/internal/mosdns"
+	"honkd/internal/network"
 	"honkd/internal/proxy"
 	"honkd/internal/service"
 	"honkd/internal/sysapi"
@@ -137,7 +138,7 @@ func runServe(args []string) error {
 	defer logger.Close()
 	logging.SetDefault(logger)
 
-	handler, mosdnsMgr, healthGuardian, err := buildServeComponents(*upstream, *configDir, *dataDir, *uiDir, *serviceName, *guardianInterval, *guardianThreshold, logger)
+	handler, mosdnsMgr, networkMgr, healthGuardian, err := buildServeComponents(*listen, *upstream, *configDir, *dataDir, *uiDir, *serviceName, *guardianInterval, *guardianThreshold, logger)
 	if err != nil {
 		return err
 	}
@@ -150,6 +151,10 @@ func runServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if err := networkMgr.Recover(ctx); err != nil {
+		logger.Warn("network_recover_failed", "error", err.Error())
+	}
 
 	mosdnsMgr.StartCNIPAutoUpdater(ctx, func(format string, args ...any) {
 		logger.Info("cn_ip_auto_update", "detail", fmt.Sprintf(format, args...))
@@ -187,15 +192,15 @@ func runServe(args []string) error {
 }
 
 func buildServeHandler(upstream, configDir, dataDir, uiDir, serviceName string, logger *logging.Logger) (http.Handler, error) {
-	handler, _, _, err := buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName, guardian.DefaultInterval, guardian.DefaultFailureThreshold, logger)
+	handler, _, _, _, err := buildServeComponents("", upstream, configDir, dataDir, uiDir, serviceName, guardian.DefaultInterval, guardian.DefaultFailureThreshold, logger)
 	return handler, err
 }
 
-func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName string, guardianInterval time.Duration, guardianThreshold int, logger *logging.Logger) (http.Handler, *mosdns.Manager, *guardian.Guardian, error) {
+func buildServeComponents(listenAddr, upstream, configDir, dataDir, uiDir, serviceName string, guardianInterval time.Duration, guardianThreshold int, logger *logging.Logger) (http.Handler, *mosdns.Manager, *network.Manager, *guardian.Guardian, error) {
 	mux := http.NewServeMux()
 
 	if err := webui.Register(mux, uiDir); err != nil {
-		return nil, nil, nil, fmt.Errorf("init webui: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("init webui: %w", err)
 	}
 
 	verifier := auth.NewVerifier(upstream, 10*time.Second)
@@ -221,7 +226,7 @@ func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName strin
 		},
 	})
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("init reverse proxy: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("init reverse proxy: %w", err)
 	}
 	mux.Handle("/api", apiProxy)
 	mux.Handle("/api/", apiProxy)
@@ -232,6 +237,14 @@ func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName strin
 		DataDir:         dataDir,
 		HonkServiceName: serviceName,
 		HonkServiceMgr:  svcMgr,
+	})
+	networkMgr := network.NewManager(network.ManagerOptions{
+		ConfigDir:       configDir,
+		DataDir:         dataDir,
+		HonkServiceName: serviceName,
+		HonkServiceMgr:  svcMgr,
+		ListenAddr:      listenAddr,
+		Logger:          logger,
 	})
 
 	sysHandler := sysapi.New(sysapi.Config{
@@ -245,6 +258,7 @@ func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName strin
 		Verifier:    verifier,
 		ServiceMgr:  svcMgr,
 		MosdnsMgr:   mosdnsMgr,
+		NetworkMgr:  networkMgr,
 	})
 	sysHandler.Register(mux)
 
@@ -278,7 +292,7 @@ func buildServeComponents(upstream, configDir, dataDir, uiDir, serviceName strin
 		})
 	}
 
-	return logging.HTTPMiddleware(logger, mux), mosdnsMgr, healthGuardian, nil
+	return logging.HTTPMiddleware(logger, mux), mosdnsMgr, networkMgr, healthGuardian, nil
 }
 
 func runDoctor(args []string) error {
