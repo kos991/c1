@@ -1208,7 +1208,6 @@ onBeforeUnmount(() => {
             主出口: <strong>{{ data.activeNode?.name || '—' }}</strong>
           </span>
         </div>
-        <div class="page-sub">管理本地 VMess 节点与 Mistgate 订阅出站、实时延迟探测及流量配额</div>
       </div>
 
       <div class="page-actions">
@@ -2312,10 +2311,11 @@ onBeforeUnmount(() => {
 
 .page-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
+  min-height: 36px;
   flex-wrap: wrap;
 }
 

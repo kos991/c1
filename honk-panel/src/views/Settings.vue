@@ -3166,19 +3166,16 @@ onUnmounted(() => {
     class="content st-page st-topo-page hp-app"
     :class="{ 'is-css-fullscreen': cssFullscreenFallback, 'has-debug-bar': debugMode }"
   >
-    <!-- 统一页面顶栏（极简日常视图 + 隐藏调试入口） -->
+    <!-- UniFi 风格单行紧凑顶栏 -->
     <header class="page-head st-page-head">
       <div class="head-left st-page-head-l">
         <div class="title-row">
-          <h1 class="page-title" @click="onTitleClick">系统设置</h1>
+          <h1 class="page-title">系统设置</h1>
           <span class="st-status-pill" :class="isSuspended ? 'warn' : 'ok'">
             <i class="dot" :class="{ warn: isSuspended }"></i>
             <span>{{ isSuspended ? '代理已挂起' : '运行中' }}</span>
             <span v-if="uptimeText !== '—'" class="st-status-uptime mono">· {{ uptimeText }}</span>
           </span>
-        </div>
-        <div class="page-sub st-page-sub">
-          <span>实时流量拓扑与网关日常运行设置</span>
           <span v-if="tracePillText" class="hp-trace-pill show">
             <span class="mono">{{ tracePillText }}</span>
             <button
@@ -3203,13 +3200,13 @@ onUnmounted(() => {
           <span>待确认网络变更 · {{ sysNetworkRemainingSec }}s</span>
         </button>
         <button
-          v-if="debugMode"
           type="button"
-          class="st-btn st-head-btn debug-badge"
-          title="点击退出高级调试模式"
-          @click="exitDebugMode"
+          class="st-btn st-head-btn"
+          :class="{ 'debug-badge': debugMode }"
+          :title="debugMode ? '切换回标准视图' : '展开宿主机调优、内核、DNS 引擎等高级配置'"
+          @click="debugMode ? exitDebugMode() : (debugMode = true)"
         >
-          调试模式 ×
+          {{ debugMode ? '专家配置 · 开' : '专家配置' }}
         </button>
         <button
           type="button"
@@ -7447,10 +7444,10 @@ html[data-theme="light"] .st-page.st-topo-page.hp-app {
   right: 0;
   z-index: 22;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 20px 10px;
+  padding: 10px 20px 8px;
   margin: 0;
   flex-wrap: wrap;
   flex-shrink: 0;
@@ -7672,7 +7669,7 @@ html[data-theme="light"] .st-head-btn {
 
 .st-host-hud {
   position: absolute;
-  top: 72px;
+  top: 54px;
   left: 20px;
   z-index: 20;
   display: inline-flex;
@@ -7763,8 +7760,8 @@ html[data-theme="light"] .st-head-btn {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px;
-  margin: 74px 20px 8px;
+  padding: 6px 12px;
+  margin: 52px 20px 6px;
   border-radius: 10px;
   border: 1px dashed color-mix(in srgb, var(--warn) 45%, var(--line));
   background: color-mix(in srgb, var(--warn) 6%, var(--card-bg));

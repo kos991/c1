@@ -206,11 +206,9 @@ const ruleCount = computed(() => requestRules.value.length + responseRules.value
 <template>
   <div class="content">
     <div class="page-head">
-      <div>
+      <div class="dns-title-row">
         <div class="page-title">DNS 调度与解析</div>
-        <div class="page-sub">
-          40-dns.dae · 乐观缓存 · {{ total }} 条缓存 · {{ ruleCount }} 条规则
-        </div>
+        <span class="dns-stat-pill mono">{{ total }} 缓存 · {{ ruleCount }} 规则</span>
       </div>
       <div class="page-actions">
         <button :disabled="flushing || !cache.length" @click="doFlush">
@@ -452,11 +450,28 @@ const ruleCount = computed(() => requestRules.value.length + responseRules.value
 
 .page-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
+  min-height: 36px;
   flex-wrap: wrap;
+}
+
+.dns-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dns-stat-pill {
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--subtle-fill);
+  border: 1px solid var(--line-soft);
 }
 
 .page-title {

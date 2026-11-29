@@ -1896,11 +1896,10 @@ onMounted(async () => {
 
 <template>
   <div class="rules-view">
-    <!-- 顶栏：紧凑标题、主模式胶囊与快捷操作 -->
+    <!-- 顶栏：UniFi 风格单行紧凑顶栏 -->
     <header class="top-nav">
       <div class="nav-left">
-        <h1 class="title" @click="onTitleClick">{{ debugMode ? '路由与分流策略' : '设备分流' }}</h1>
-        <span class="meta-tag">{{ debugMode ? '管理设备服务、全局分流与底层路由规则' : '指定局域网设备走特定线路或专属分流策略' }}</span>
+        <h1 class="title">{{ debugMode ? '路由与分流策略' : '设备分流' }}</h1>
       </div>
 
       <!-- 核心路由主模式：紧凑胶囊切换 -->
@@ -1920,12 +1919,12 @@ onMounted(async () => {
 
       <div class="nav-actions">
         <button
-          v-if="debugMode"
-          class="ghost-btn debug-badge"
-          title="点击退出高级调试模式"
-          @click="exitDebugMode"
+          class="ghost-btn"
+          :class="{ 'debug-badge': debugMode }"
+          :title="debugMode ? '切换回标准设备分流视图' : '展开底层路由、DNS 与配置源'"
+          @click="debugMode ? exitDebugMode() : (debugMode = true)"
         >
-          调试模式 ×
+          {{ debugMode ? '专家模式 · 开' : '专家模式' }}
         </button>
         <button v-if="debugMode" class="ghost-btn" @click="showTest = true">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

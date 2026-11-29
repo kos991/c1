@@ -1539,8 +1539,9 @@ watch(
 
 .hp-controls {
   position: absolute;
-  right: 14px;
+  left: 50%;
   bottom: 14px;
+  transform: translateX(-50%);
   z-index: 20;
   background: var(--card-bg);
   border: 1px solid var(--line-soft);
