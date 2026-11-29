@@ -1497,7 +1497,7 @@ onBeforeUnmount(() => {
     <transition name="sub-drawer-slide">
       <aside
         v-if="inspectNode"
-        class="st-drawer hp-drawer node-inspect-drawer"
+        class="st-drawer hp-drawer sub-drawer node-inspect-drawer"
         role="dialog"
         aria-modal="true"
         aria-label="节点详情"
