@@ -7,8 +7,7 @@ import { nodePresentation, nodeHealth, formatNodeDisplayName } from '../nodePres
 import { theme, consoleShortName } from '../theme'
 import NodeFlag from '../components/NodeFlag.vue'
 import { FLAG_SVGS, flagSvgDataUrl } from '../flags'
-import worldMapUrl from '../assets/world-map-z4.webp'
-import worldMapDarkUrl from '../assets/world-map-z4-dark.webp'
+import { WORLD_ATLAS } from '../data/worldAtlasData'
 
 const auth = useAuthStore()
 const data = useDataStore()
@@ -558,73 +557,68 @@ function projectContinuousLon(lat, contLon) {
   return { x: cw / 2 + dx + shiftX, y: ch / 2 + (latToWorldAt(lat, w) - cyWorld) }
 }
 
-/* 双层底图：第 0 层本地 4096x4096 Z=4 瞬时兜底；第 1 层 CARTO @2x 512px 视网膜高清瓦片渐显增强 */
-const currentMapUrl = computed(() => (theme.value === 'light' ? worldMapUrl : worldMapDarkUrl))
-const tiles = ref([])
-const hiResTiles = ref([])
-const loadedHiResKeys = ref(new Set())
+/* 离屏缓存 HiDPI 50m 矢量地图底图（零外网请求、永不出现 API KEY 水印、任意缩放视网膜级锐利） */
+const ATLAS_W = WORLD_ATLAS.W || 16384
+let atlasCanvas = null
+let atlasCtx = null
+let atlasDirty = true
 
-function markHiResLoaded(key) {
-  if (loadedHiResKeys.value.has(key)) return
-  const next = new Set(loadedHiResKeys.value)
-  next.add(key)
-  loadedHiResKeys.value = next
+function indexFlatPolys(list, closed = false) {
+  return (list || []).map((pts) => {
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (let i = 0; i < pts.length; i += 2) {
+      const x = pts[i]
+      const y = pts[i + 1]
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
+    return { pts, minX, minY, maxX, maxY, closed }
+  })
 }
 
-function renderTiles() {
-  if (!cw || !ch) return
-  const { w, cxWorld, cyWorld } = getViewportOrigin()
-  const ox = cw / 2 - cxWorld
-  const oy = ch / 2 - cyWorld
-  const minCopy = Math.floor(-ox / w) - 1
-  const maxCopy = Math.ceil((cw - ox) / w) + 1
-  const out = []
-  for (let c = minCopy; c <= maxCopy; c++) {
-    out.push({
-      key: `w_${c}`,
-      left: Math.round(c * w + ox),
-      top: Math.round(oy),
-      size: Math.round(w),
-    })
-  }
-  tiles.value = out
+const ATLAS_LAND = indexFlatPolys(WORLD_ATLAS.land, true)
+const ATLAS_LAKES = indexFlatPolys(WORLD_ATLAS.lakes, true)
+const ATLAS_BORDERS = indexFlatPolys(WORLD_ATLAS.borders, false)
+const ATLAS_ADMIN1 = indexFlatPolys(WORLD_ATLAS.admin1, false)
+const ATLAS_RIVERS = indexFlatPolys(WORLD_ATLAS.rivers, false)
 
-  // 计算当前视口所需的高清 @2x 视网膜瓦片 (Z=4..6)
-  const tileZ = Math.min(6, Math.max(4, Math.round(mapZoom.value + 0.3)))
-  const n = 1 << tileZ
-  const tileSize = w / n
-  const leftWorld = cxWorld - cw / 2
-  const rightWorld = cxWorld + cw / 2
-  const topWorld = Math.max(0, cyWorld - ch / 2)
-  const botWorld = Math.min(w - 0.01, cyWorld + ch / 2)
+const CURATED_OCEAN_LABELS = [
+  { zh: '北太平洋', en: 'NORTH PACIFIC OCEAN', lat: 24.5, lon: -164.0, kind: 0 },
+  { zh: '南太平洋', en: 'SOUTH PACIFIC OCEAN', lat: -22.0, lon: -146.0, kind: 0 },
+  { zh: '北大西洋', en: 'NORTH ATLANTIC OCEAN', lat: 30.0, lon: -42.0, kind: 0 },
+  { zh: '印度洋', en: 'INDIAN OCEAN', lat: -14.0, lon: 78.0, kind: 0 },
+  { zh: '菲律宾海', en: 'PHILIPPINE SEA', lat: 18.5, lon: 132.5, kind: 1 },
+  { zh: '南海', en: 'SOUTH CHINA SEA', lat: 14.5, lon: 114.2, kind: 1 },
+  { zh: '东海', en: 'EAST CHINA SEA', lat: 28.5, lon: 125.6, kind: 1 },
+  { zh: '日本海', en: 'SEA OF JAPAN', lat: 39.8, lon: 134.8, kind: 1 },
+  { zh: '黄海', en: 'YELLOW SEA', lat: 35.8, lon: 123.6, kind: 1 },
+  { zh: '鄂霍次克海', en: 'SEA OF OKHOTSK', lat: 53.0, lon: 148.0, kind: 1 },
+  { zh: '白令海', en: 'BERING SEA', lat: 57.5, lon: -176.0, kind: 1 },
+  { zh: '阿拉斯加湾', en: 'GULF OF ALASKA', lat: 56.5, lon: -147.0, kind: 1 },
+  { zh: '珊瑚海', en: 'CORAL SEA', lat: -17.0, lon: 155.0, kind: 1 },
+  { zh: '墨西哥湾', en: 'GULF OF MEXICO', lat: 25.0, lon: -90.0, kind: 1 },
+]
 
-  const txMin = Math.floor(leftWorld / tileSize)
-  const txMax = Math.floor(rightWorld / tileSize)
-  const tyMin = Math.max(0, Math.floor(topWorld / tileSize))
-  const tyMax = Math.min(n - 1, Math.floor(botWorld / tileSize))
-  const styleId = theme.value === 'light' ? 'light_all' : 'dark_all'
-  const subs = ['a', 'b', 'c', 'd']
-  const hiOut = []
+const CURATED_COUNTRY_LABELS = [
+  { label: '中国 · CHINA', lat: 35.8, lon: 103.5 },
+  { label: '美国 · UNITED STATES', lat: 39.2, lon: -99.5 },
+  { label: '加拿大 · CANADA', lat: 56.5, lon: -106.0 },
+  { label: '俄罗斯 · RUSSIA', lat: 60.5, lon: 98.0 },
+  { label: '日本 · JAPAN', lat: 36.8, lon: 138.2 },
+  { label: '澳大利亚 · AUSTRALIA', lat: -25.0, lon: 134.0 },
+  { label: '印度 · INDIA', lat: 22.0, lon: 79.0 },
+  { label: '印度尼西亚 · INDONESIA', lat: -1.8, lon: 115.0 },
+  { label: '墨西哥 · MEXICO', lat: 23.6, lon: -102.5 },
+  { label: '巴西 · BRAZIL', lat: -11.0, lon: -53.0 },
+]
 
-  if ((txMax - txMin + 1) * (tyMax - tyMin + 1) <= 96) {
-    for (let ty = tyMin; ty <= tyMax; ty++) {
-      for (let txRaw = txMin; txRaw <= txMax; txRaw++) {
-        const txWrap = ((txRaw % n) + n) % n
-        const sub = subs[(txWrap + ty) & 3]
-        const key = `${styleId}_${tileZ}_${txRaw}_${ty}`
-        const cacheKey = `${styleId}_${tileZ}_${txWrap}_${ty}`
-        hiOut.push({
-          key,
-          cacheKey,
-          url: `https://${sub}.basemaps.cartocdn.com/${styleId}/${tileZ}/${txWrap}/${ty}@2x.png`,
-          left: ox + txRaw * tileSize,
-          top: oy + ty * tileSize,
-          size: tileSize + 0.6,
-        })
-      }
-    }
-  }
-  hiResTiles.value = hiOut
+function markAtlasDirty() {
+  atlasDirty = true
 }
 
 function zoomOverviewBy(delta, pivotX = null, pivotY = null) {
@@ -640,7 +634,7 @@ function zoomOverviewBy(delta, pivotX = null, pivotY = null) {
   isMapPanned.value =
     Math.abs(mapZoom.value - defaultZoomRef.value) > 0.04 ||
     Math.hypot(mapPanX.value, mapPanY.value) > 6
-  renderTiles()
+  markAtlasDirty()
 }
 
 function resetMapView() {
@@ -648,7 +642,7 @@ function resetMapView() {
   mapPanX.value = 0
   mapPanY.value = 0
   isMapPanned.value = false
-  renderTiles()
+  markAtlasDirty()
 }
 
 function onMapWheel(e) {
@@ -656,7 +650,7 @@ function onMapWheel(e) {
   if (!cv) return
   e.preventDefault()
   const rect = cv.getBoundingClientRect()
-  zoomOverviewBy(e.deltaY < 0 ? 0.22 : -0.22, e.clientX - rect.left, e.clientY - rect.top)
+  zoomOverviewBy(e.deltaY < 0 ? 0.24 : -0.24, e.clientX - rect.left, e.clientY - rect.top)
 }
 
 function onMapPointerDown(e) {
@@ -679,7 +673,7 @@ function onMapPointerDown(e) {
     mapPanX.value = mapDragStart.panX + dx
     mapPanY.value = Math.max(-maxY, Math.min(maxY, mapDragStart.panY + dy))
     isMapPanned.value = true
-    renderTiles()
+    markAtlasDirty()
   }
   const onUp = () => {
     mapDragging = false
@@ -1519,65 +1513,93 @@ function projectPolylineUnwrapped(pts) {
   return out
 }
 
-function strokeSmoothChain(screenPts) {
-  if (screenPts.length < 2) return
-  ctx.beginPath()
-  ctx.moveTo(screenPts[0].x, screenPts[0].y)
-  for (let i = 0; i < screenPts.length - 1; i++) {
-    const p0 = screenPts[i]
-    const p1 = screenPts[i + 1]
-    const mx = (p0.x + p1.x) / 2
-    const my = (p0.y + p1.y) / 2
-    if (i === 0) {
-      ctx.lineTo(mx, my)
-    } else {
-      ctx.quadraticCurveTo(p0.x, p0.y, mx, my)
+function strokeAtlasItems(c2d, items, scaleAtlas, copyOx, oy, padAtlas = 80) {
+  const leftAtlas = (-copyOx) / scaleAtlas - padAtlas
+  const rightAtlas = (cw - copyOx) / scaleAtlas + padAtlas
+  const topAtlas = (-oy) / scaleAtlas - padAtlas
+  const botAtlas = (ch - oy) / scaleAtlas + padAtlas
+
+  for (const item of items) {
+    if (item.maxX < leftAtlas || item.minX > rightAtlas || item.maxY < topAtlas || item.minY > botAtlas) {
+      continue
     }
+    const pts = item.pts
+    if (pts.length < 4) continue
+    c2d.moveTo(copyOx + pts[0] * scaleAtlas, oy + pts[1] * scaleAtlas)
+    for (let i = 2; i < pts.length; i += 2) {
+      c2d.lineTo(copyOx + pts[i] * scaleAtlas, oy + pts[i + 1] * scaleAtlas)
+    }
+    if (item.closed) c2d.closePath()
   }
-  const last = screenPts[screenPts.length - 1]
-  ctx.lineTo(last.x, last.y)
-  ctx.stroke()
 }
 
-function drawCartographicAtlas(gwPt, nodes, isLight) {
+function renderAtlasCache(isLight) {
+  if (!cw || !ch || typeof document === 'undefined') return
+  if (!atlasCanvas) {
+    atlasCanvas = document.createElement('canvas')
+    atlasCtx = atlasCanvas.getContext('2d')
+  }
+  const targetW = Math.max(1, Math.round(cw * dpr))
+  const targetH = Math.max(1, Math.round(ch * dpr))
+  if (atlasCanvas.width !== targetW || atlasCanvas.height !== targetH) {
+    atlasCanvas.width = targetW
+    atlasCanvas.height = targetH
+  }
+  const c2d = atlasCtx
+  c2d.setTransform(dpr, 0, 0, dpr, 0, 0)
+  c2d.clearRect(0, 0, cw, ch)
+
   const { w, cxWorld, cyWorld } = getViewportOrigin()
+  const scaleAtlas = w / ATLAS_W
   const ox = cw / 2 - cxWorld
-
-  ctx.save()
-
-  // 1. 真实 Web Mercator 经纬网与边缘坐标刻度
-  const gridStroke = isLight ? 'rgba(15, 23, 42, 0.055)' : 'rgba(148, 163, 184, 0.08)'
-  const specialStroke = isLight ? 'rgba(37, 99, 235, 0.14)' : 'rgba(96, 165, 250, 0.14)'
-  const tickColor = isLight ? 'rgba(71, 85, 105, 0.58)' : 'rgba(148, 163, 184, 0.45)'
-
+  const oy = ch / 2 - cyWorld
   const minCopy = Math.floor(-ox / w) - 1
   const maxCopy = Math.ceil((cw - ox) / w) + 1
-  const lonStep = mapZoom.value >= 4.6 ? 15 : 30
 
-  ctx.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-  ctx.textBaseline = 'bottom'
-  ctx.textAlign = 'center'
+  // 1. 海洋深浅渐变背景
+  const oceanGrad = c2d.createRadialGradient(cw * 0.5, ch * 0.45, Math.min(cw, ch) * 0.08, cw * 0.5, ch * 0.48, Math.max(cw, ch) * 0.78)
+  if (isLight) {
+    oceanGrad.addColorStop(0, '#e6eef7')
+    oceanGrad.addColorStop(0.58, '#dde6f1')
+    oceanGrad.addColorStop(1, '#d3dfec')
+  } else {
+    oceanGrad.addColorStop(0, '#0f1724')
+    oceanGrad.addColorStop(0.6, '#0b121c')
+    oceanGrad.addColorStop(1, '#080d14')
+  }
+  c2d.fillStyle = oceanGrad
+  c2d.fillRect(0, 0, cw, ch)
+
+  // 2. Web Mercator 经纬网格与坐标刻度
+  const gridStroke = isLight ? 'rgba(30, 58, 95, 0.055)' : 'rgba(148, 163, 184, 0.07)'
+  const specialStroke = isLight ? 'rgba(37, 99, 235, 0.16)' : 'rgba(96, 165, 250, 0.16)'
+  const tickColor = isLight ? 'rgba(71, 85, 105, 0.55)' : 'rgba(148, 163, 184, 0.44)'
+  const lonStep = mapZoom.value >= 4.4 ? 15 : 30
+
+  c2d.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+  c2d.textBaseline = 'bottom'
+  c2d.textAlign = 'center'
 
   for (let c = minCopy; c <= maxCopy; c++) {
     for (let lon = -180; lon < 180; lon += lonStep) {
       const sx = ox + c * w + lonToWorldAt(lon, w)
       if (sx < -10 || sx > cw + 10) continue
       const isIdl = Math.abs(lon) === 180
-      ctx.save()
-      ctx.strokeStyle = isIdl ? specialStroke : gridStroke
-      ctx.lineWidth = isIdl ? 1.1 : 0.8
-      if (isIdl) ctx.setLineDash([4, 4])
-      ctx.beginPath()
-      ctx.moveTo(sx, 0)
-      ctx.lineTo(sx, ch)
-      ctx.stroke()
-      ctx.restore()
+      c2d.save()
+      c2d.strokeStyle = isIdl ? specialStroke : gridStroke
+      c2d.lineWidth = isIdl ? 1.05 : 0.75
+      if (isIdl) c2d.setLineDash([4, 4])
+      c2d.beginPath()
+      c2d.moveTo(sx, 0)
+      c2d.lineTo(sx, ch)
+      c2d.stroke()
+      c2d.restore()
 
-      if (sx > 48 && sx < cw - 48) {
+      if (sx > 52 && sx < cw - 52) {
         const lbl =
           lon === 0 ? '0°' : Math.abs(lon) === 180 ? '180° IDL' : lon > 0 ? `${lon}°E` : `${Math.abs(lon)}°W`
-        ctx.fillStyle = tickColor
-        ctx.fillText(lbl, sx, ch - 4)
+        c2d.fillStyle = tickColor
+        c2d.fillText(lbl, sx, ch - 4)
       }
     }
   }
@@ -1592,30 +1614,168 @@ function drawCartographicAtlas(gwPt, nodes, isLight) {
     { lat: -15, label: '15°S' },
     { lat: -30, label: '30°S' },
   ]
-
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'bottom'
+  c2d.textAlign = 'left'
+  c2d.textBaseline = 'bottom'
   for (const item of latLines) {
     const sy = ch / 2 + (latToWorldAt(item.lat, w) - cyWorld)
     if (sy < 46 || sy > ch - 28) continue
-    ctx.save()
-    ctx.strokeStyle = item.special || item.dashed ? specialStroke : gridStroke
-    ctx.lineWidth = item.special ? 1.05 : 0.8
-    if (item.dashed) ctx.setLineDash([5, 5])
-    ctx.beginPath()
-    ctx.moveTo(0, sy)
-    ctx.lineTo(cw, sy)
-    ctx.stroke()
-    ctx.restore()
-
-    ctx.fillStyle = tickColor
-    ctx.fillText(item.label, 8, sy - 2)
+    c2d.save()
+    c2d.strokeStyle = item.special || item.dashed ? specialStroke : gridStroke
+    c2d.lineWidth = item.special ? 1.0 : 0.75
+    if (item.dashed) c2d.setLineDash([5, 5])
+    c2d.beginPath()
+    c2d.moveTo(0, sy)
+    c2d.lineTo(cw, sy)
+    c2d.stroke()
+    c2d.restore()
+    c2d.fillStyle = tickColor
+    c2d.fillText(item.label, 8, sy - 2)
   }
 
-  // 2. 海底光缆骨干海床纹理（柔和双层海缆线 + 中继点 + 海缆呼号）
-  const cableGlow = isLight ? 'rgba(37, 99, 235, 0.065)' : 'rgba(96, 165, 250, 0.06)'
-  const cableCore = isLight ? 'rgba(37, 99, 235, 0.22)' : 'rgba(125, 172, 248, 0.19)'
-  const cableLabelFill = isLight ? 'rgba(37, 99, 235, 0.56)' : 'rgba(147, 197, 253, 0.46)'
+  // 3. 按世界周期绘制 50m 高精度矢量大陆、大陆架等深线晕、湖泊、水系、省州界与国界
+  const shelfOuter = isLight ? 'rgba(147, 197, 253, 0.22)' : 'rgba(56, 189, 248, 0.045)'
+  const shelfInner = isLight ? 'rgba(96, 165, 250, 0.22)' : 'rgba(56, 189, 248, 0.08)'
+  const landFill = isLight ? '#f4f6f9' : '#161f2b'
+  const coastStroke = isLight ? 'rgba(100, 124, 152, 0.56)' : 'rgba(96, 130, 168, 0.42)'
+  const admin1Stroke = isLight ? 'rgba(148, 163, 184, 0.42)' : 'rgba(71, 85, 105, 0.42)'
+  const borderStroke = isLight ? 'rgba(100, 116, 139, 0.62)' : 'rgba(100, 122, 148, 0.56)'
+  const lakeFill = isLight ? '#dbe5f0' : '#0d1520'
+  const riverStroke = isLight ? 'rgba(96, 145, 214, 0.34)' : 'rgba(56, 128, 204, 0.24)'
+
+  for (let c = minCopy; c <= maxCopy; c++) {
+    const copyOx = ox + c * w
+
+    // 大陆闭合路径
+    c2d.beginPath()
+    strokeAtlasItems(c2d, ATLAS_LAND, scaleAtlas, copyOx, oy, 120)
+
+    // 大陆架外层等深晕带（营造海陆过渡层次感）
+    c2d.save()
+    c2d.lineJoin = 'round'
+    c2d.lineCap = 'round'
+    c2d.strokeStyle = shelfOuter
+    c2d.lineWidth = 10
+    c2d.stroke()
+    c2d.strokeStyle = shelfInner
+    c2d.lineWidth = 4
+    c2d.stroke()
+    c2d.restore()
+
+    // 填充大陆板块并描摹海岸线
+    c2d.fillStyle = landFill
+    c2d.fill()
+    c2d.strokeStyle = coastStroke
+    c2d.lineWidth = 0.95
+    c2d.stroke()
+
+    // 省/州行政区界（细发丝线，大幅提升陆地细节）
+    c2d.beginPath()
+    strokeAtlasItems(c2d, ATLAS_ADMIN1, scaleAtlas, copyOx, oy, 80)
+    c2d.strokeStyle = admin1Stroke
+    c2d.lineWidth = 0.6
+    c2d.stroke()
+
+    // 内陆主要河流水系
+    c2d.beginPath()
+    strokeAtlasItems(c2d, ATLAS_RIVERS, scaleAtlas, copyOx, oy, 80)
+    c2d.strokeStyle = riverStroke
+    c2d.lineWidth = 0.7
+    c2d.stroke()
+
+    // 内陆湖泊
+    c2d.beginPath()
+    strokeAtlasItems(c2d, ATLAS_LAKES, scaleAtlas, copyOx, oy, 60)
+    c2d.fillStyle = lakeFill
+    c2d.fill()
+    c2d.strokeStyle = coastStroke
+    c2d.lineWidth = 0.6
+    c2d.stroke()
+
+    // 国际陆地国界
+    c2d.beginPath()
+    strokeAtlasItems(c2d, ATLAS_BORDERS, scaleAtlas, copyOx, oy, 80)
+    c2d.strokeStyle = borderStroke
+    c2d.lineWidth = 0.95
+    c2d.stroke()
+  }
+
+  // 4. 海域与大洋地理水文注记
+  c2d.save()
+  c2d.textAlign = 'center'
+  c2d.textBaseline = 'middle'
+  for (const m of CURATED_OCEAN_LABELS) {
+    const pt = project(m.lat, m.lon)
+    if (pt.x < 40 || pt.x > cw - 40 || pt.y < 54 || pt.y > ch - 54) continue
+    c2d.font = m.kind === 0
+      ? '600 10.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+      : '500 9.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+    c2d.fillStyle = isLight ? 'rgba(71, 95, 128, 0.56)' : 'rgba(120, 152, 192, 0.38)'
+    c2d.fillText(m.zh, pt.x, pt.y - 5)
+    c2d.font = '500 7.5px ui-monospace, SFMono-Regular, Menlo, Consolas, sans-serif'
+    c2d.fillStyle = isLight ? 'rgba(90, 114, 145, 0.44)' : 'rgba(100, 130, 168, 0.28)'
+    c2d.fillText(m.en, pt.x, pt.y + 6)
+  }
+  c2d.restore()
+
+  // 5. 国家水印标签
+  c2d.save()
+  c2d.textAlign = 'center'
+  c2d.textBaseline = 'middle'
+  c2d.font = '600 9.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+  c2d.fillStyle = isLight ? 'rgba(71, 85, 105, 0.46)' : 'rgba(148, 163, 184, 0.34)'
+  for (const co of CURATED_COUNTRY_LABELS) {
+    const pt = project(co.lat, co.lon)
+    if (pt.x < 50 || pt.x > cw - 50 || pt.y < 52 || pt.y > ch - 52) continue
+    c2d.fillText(co.label, pt.x, pt.y)
+  }
+  c2d.restore()
+
+  // 6. 分级城市点位与防碰撞地名标注
+  const maxRank = mapZoom.value >= 4.5 ? 2 : mapZoom.value >= 3.65 ? 1 : 0
+  const occupied = []
+  c2d.save()
+  c2d.font = '500 8.5px system-ui, -apple-system, "Segoe UI", sans-serif'
+  c2d.textBaseline = 'middle'
+  c2d.textAlign = 'left'
+  const cityDotColor = isLight ? 'rgba(71, 85, 105, 0.55)' : 'rgba(148, 163, 184, 0.48)'
+  const cityTxtColor = isLight ? 'rgba(51, 65, 85, 0.70)' : 'rgba(148, 163, 184, 0.54)'
+
+  for (const pl of WORLD_ATLAS.places || []) {
+    const [name, pwx, pwy, rank] = pl
+    if (rank > maxRank) continue
+    const latApproxX = ((pwx / ATLAS_W) * 360) - 180
+    let dx = lonToWorldAt(latApproxX, w) - cxWorld
+    dx = ((((dx + w / 2) % w) + w) % w) - w / 2
+    const sx = cw / 2 + dx
+    const sy = oy + pwy * scaleAtlas
+    if (sx < 36 || sx > cw - 72 || sy < 52 || sy > ch - 46) continue
+
+    const tw = c2d.measureText(name).width
+    const box = { x1: sx - 4, y1: sy - 7, x2: sx + 8 + tw, y2: sy + 7 }
+    let collide = false
+    for (const o of occupied) {
+      if (!(box.x2 < o.x1 || box.x1 > o.x2 || box.y2 < o.y1 || box.y1 > o.y2)) {
+        collide = true
+        break
+      }
+    }
+    if (collide) continue
+    occupied.push(box)
+
+    c2d.fillStyle = cityDotColor
+    c2d.beginPath()
+    c2d.arc(sx, sy, rank === 0 ? 1.8 : 1.3, 0, Math.PI * 2)
+    c2d.fill()
+
+    c2d.fillStyle = cityTxtColor
+    c2d.fillText(name, sx + 5, sy + 0.5)
+  }
+  c2d.restore()
+
+  // 7. 跨洋海底光缆骨干走廊
+  const cableGlow = isLight ? 'rgba(37, 99, 235, 0.08)' : 'rgba(56, 189, 248, 0.06)'
+  const cableCore = isLight ? 'rgba(37, 99, 235, 0.28)' : 'rgba(96, 165, 250, 0.24)'
+  const cableLabelFill = isLight ? 'rgba(29, 78, 216, 0.62)' : 'rgba(147, 197, 253, 0.50)'
 
   for (const cable of SUBMARINE_CABLES) {
     const baseChain = projectPolylineUnwrapped(cable.pts)
@@ -1625,39 +1785,60 @@ function drawCartographicAtlas(gwPt, nodes, isLight) {
       const maxX = Math.max(...chain.map((p) => p.x))
       if (maxX < -40 || minX > cw + 40) continue
 
-      ctx.save()
-      ctx.strokeStyle = cableGlow
-      ctx.lineWidth = 3.2
-      strokeSmoothChain(chain)
+      c2d.save()
+      c2d.strokeStyle = cableGlow
+      c2d.lineWidth = 3.2
+      c2d.beginPath()
+      c2d.moveTo(chain[0].x, chain[0].y)
+      for (let i = 0; i < chain.length - 1; i++) {
+        const p0 = chain[i]
+        const p1 = chain[i + 1]
+        const mx = (p0.x + p1.x) / 2
+        const my = (p0.y + p1.y) / 2
+        if (i === 0) c2d.lineTo(mx, my)
+        else c2d.quadraticCurveTo(p0.x, p0.y, mx, my)
+      }
+      c2d.lineTo(chain[chain.length - 1].x, chain[chain.length - 1].y)
+      c2d.stroke()
 
-      ctx.strokeStyle = cableCore
-      ctx.lineWidth = 1
-      ctx.setLineDash([3, 4])
-      strokeSmoothChain(chain)
-      ctx.setLineDash([])
+      c2d.strokeStyle = cableCore
+      c2d.lineWidth = 1.05
+      c2d.setLineDash([3, 4])
+      c2d.stroke()
+      c2d.setLineDash([])
 
-      // 海底中继器微标点
-      ctx.fillStyle = cableCore
+      c2d.fillStyle = cableCore
       for (let i = 1; i < chain.length - 1; i++) {
-        ctx.beginPath()
-        ctx.arc(chain[i].x, chain[i].y, 1.6, 0, Math.PI * 2)
-        ctx.fill()
+        c2d.beginPath()
+        c2d.arc(chain[i].x, chain[i].y, 1.5, 0, Math.PI * 2)
+        c2d.fill()
       }
 
-      // 远洋海缆代号微铭牌
       const lp = chain[cable.labelIdx]
       if (lp && lp.x > 60 && lp.x < cw - 60 && lp.y > 54 && lp.y < ch - 60) {
-        ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'bottom'
-        ctx.fillStyle = cableLabelFill
-        ctx.fillText(cable.name, lp.x, lp.y - 4)
+        c2d.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+        c2d.textAlign = 'center'
+        c2d.textBaseline = 'bottom'
+        c2d.fillStyle = cableLabelFill
+        c2d.fillText(cable.name, lp.x, lp.y - 4)
       }
-      ctx.restore()
+      c2d.restore()
     }
   }
 
-  // 3. 全球核心 IXP / 海缆登陆站辅助参考坐标（自动避让网关与已配置节点）
+  atlasDirty = false
+}
+
+function drawCartographicAtlas(gwPt, nodes, isLight) {
+  if (atlasDirty || !atlasCanvas) {
+    renderAtlasCache(isLight)
+  }
+  if (atlasCanvas) {
+    ctx.drawImage(atlasCanvas, 0, 0, cw, ch)
+  }
+
+  // IXP 辅助坐标点自动避让网关与动态节点
+  ctx.save()
   for (const hub of GLOBAL_IXP_HUBS) {
     const pt = project(hub.lat, hub.lon)
     if (pt.x < 36 || pt.x > cw - 36 || pt.y < 52 || pt.y > ch - 52) continue
@@ -1665,14 +1846,13 @@ function drawCartographicAtlas(gwPt, nodes, isLight) {
     const nearNode = nodes.some((n) => Math.hypot(pt.x - n.sx, pt.y - n.sy) < 46)
     if (nearNode) continue
 
-    ctx.save()
-    ctx.strokeStyle = isLight ? 'rgba(71, 85, 105, 0.34)' : 'rgba(148, 163, 184, 0.32)'
+    ctx.strokeStyle = isLight ? 'rgba(51, 65, 85, 0.36)' : 'rgba(148, 163, 184, 0.34)'
     ctx.lineWidth = 0.9
     ctx.beginPath()
-    ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2)
+    ctx.arc(pt.x, pt.y, 3.0, 0, Math.PI * 2)
     ctx.stroke()
 
-    ctx.fillStyle = isLight ? 'rgba(51, 65, 85, 0.55)' : 'rgba(148, 163, 184, 0.52)'
+    ctx.fillStyle = isLight ? 'rgba(51, 65, 85, 0.58)' : 'rgba(148, 163, 184, 0.54)'
     ctx.beginPath()
     ctx.arc(pt.x, pt.y, 1.1, 0, Math.PI * 2)
     ctx.fill()
@@ -1680,11 +1860,9 @@ function drawCartographicAtlas(gwPt, nodes, isLight) {
     ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
-    ctx.fillStyle = isLight ? 'rgba(51, 65, 85, 0.62)' : 'rgba(148, 163, 184, 0.56)'
+    ctx.fillStyle = isLight ? 'rgba(51, 65, 85, 0.64)' : 'rgba(148, 163, 184, 0.58)'
     ctx.fillText(hub.code, pt.x + 6, pt.y + 0.5)
-    ctx.restore()
   }
-
   ctx.restore()
 }
 
@@ -2018,11 +2196,11 @@ function resize() {
   cv.style.height = ch + 'px'
   ctx = cv.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  renderTiles()
+  markAtlasDirty()
 }
 
 watch(theme, () => {
-  renderTiles()
+  markAtlasDirty()
 })
 
 /* HUD 显隐 */
@@ -2173,30 +2351,6 @@ onUnmounted(() => {
 
 <template>
   <div class="canvas-stage" ref="stageRef">
-    <!-- 双层高精度地图底图：本地 4096x4096 Z=4 瞬时底衬 + @2x 视网膜高清瓦片渐显层 -->
-    <div class="world-tiles">
-      <img
-        v-for="t in tiles"
-        :key="t.key"
-        class="base-world-img"
-        :src="currentMapUrl"
-        :style="{ left: t.left + 'px', top: t.top + 'px', width: t.size + 'px', height: t.size + 'px' }"
-        alt=""
-        decoding="async"
-      />
-      <img
-        v-for="ht in hiResTiles"
-        :key="ht.key"
-        class="retina-tile-img"
-        :class="{ loaded: loadedHiResKeys.has(ht.cacheKey) }"
-        :src="ht.url"
-        :style="{ left: ht.left + 'px', top: ht.top + 'px', width: ht.size + 'px', height: ht.size + 'px' }"
-        alt=""
-        decoding="async"
-        @load="markHiResLoaded(ht.cacheKey)"
-      />
-    </div>
-
     <canvas
       ref="canvasRef"
       class="bg-canvas"
@@ -2613,33 +2767,7 @@ onUnmounted(() => {
   height: 100%;
   min-height: 100%;
   overflow: hidden;
-  background: #0d131d;
-}
-
-.world-tiles {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  z-index: 1;
-  pointer-events: none;
-  opacity: 1;
-  filter: contrast(1.08) brightness(1.04);
-}
-
-.world-tiles img {
-  position: absolute;
-  max-width: none;
-  user-select: none;
-  pointer-events: none;
-}
-
-.retina-tile-img {
-  opacity: 0;
-  transition: opacity 0.28s ease;
-}
-
-.retina-tile-img.loaded {
-  opacity: 1;
+  background: #080d14;
 }
 
 .bg-canvas {
