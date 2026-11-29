@@ -5091,16 +5091,17 @@ html[data-theme="light"] .test-verdict {
   }
 }
 .online-clients-box {
-  margin-top: 12px;
+  margin-top: 0;
   border-top: 1px solid var(--line-soft);
-  padding-top: 12px;
+  padding: 14px 20px 18px;
 }
 
 .oc-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  gap: 12px;
+  margin-bottom: 10px;
 }
 
 .oc-title {

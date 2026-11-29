@@ -87,39 +87,36 @@ function formatBytes(bytes) {
   return `${val.toFixed(val < 10 ? 1 : 0)} ${units[idx]}`
 }
 
-function truncateText(text, maxChars = 22) {
+function truncateText(text, maxChars = 18) {
   const s = String(text || '').trim()
   if (!s) return '—'
   if (s.length <= maxChars) return s
   return `${s.slice(0, maxChars - 1)}…`
 }
 
-/* ---------------- 拓扑坐标定义 (POS) ---------------- */
-const CONTENT_W = 1172
-const CONTENT_H = 500
-const MIN_SCALE = 0.48
-const MAX_SCALE = 1.6
-const DRAWER_WIDTH = 410
+/* ---------------- UniFi 对称几何坐标定义 ---------------- */
+const CONTENT_W = 940
+const CONTENT_H = 430
+const MIN_SCALE = 0.55
+const MAX_SCALE = 1.5
+const DRAWER_WIDTH = 456
+const SPINE_Y = 192
 
-const POS = {
-  clientsX: 24,
-  clientsY: [44, 146, 248, 350],
-  clientW: 190,
-  clientH: 88,
-  host: { x: 274, y: 174, w: 204, h: 116 },
-  core: { x: 552, y: 161, w: 224, h: 142 },
-  dns: { x: 552, y: 365, w: 224, h: 116 },
-  proxy: { x: 898, y: 44, w: 224, h: 100 },
-  direct: { x: 898, y: 164, w: 224, h: 96 },
-  block: { x: 898, y: 280, w: 224, h: 96 },
-  sub: { x: 898, y: 400, w: 224, h: 74 },
+const NODE_POS = {
+  clientX: 118,
+  host: { cx: 336, cy: SPINE_Y, r: 28 },
+  core: { cx: 562, cy: SPINE_Y, r: 28 },
+  dns: { cx: 562, cy: 344, r: 24 },
+  proxy: { cx: 806, cy: 84, r: 24 },
+  direct: { cx: 806, cy: SPINE_Y, r: 24 },
+  block: { cx: 806, cy: 300, r: 24 },
 }
 
 /* ---------------- 画布平移与缩放 ---------------- */
 const wrapEl = ref(null)
-const scale = ref(0.88)
-const tx = ref(18)
-const ty = ref(16)
+const scale = ref(1)
+const tx = ref(0)
+const ty = ref(0)
 const panning = ref(false)
 let resizeObs = null
 
@@ -135,12 +132,12 @@ function fitView() {
   const r = el.getBoundingClientRect()
   if (r.width < 40 || r.height < 40) return
   const availW = props.drawerOpen && r.width > 900 ? Math.max(360, r.width - DRAWER_WIDTH - 12) : r.width
-  const sx = (availW - 40) / CONTENT_W
-  const sy = (r.height - 64) / CONTENT_H
-  const nextScale = Math.min(0.94, Math.max(0.5, Math.min(sx, sy)))
+  const sx = (availW - 48) / CONTENT_W
+  const sy = (r.height - 96) / CONTENT_H
+  const nextScale = Math.min(1.04, Math.max(0.58, Math.min(sx, sy)))
   scale.value = Number(nextScale.toFixed(3))
   tx.value = Math.round((availW - CONTENT_W * scale.value) / 2)
-  ty.value = Math.round((r.height - CONTENT_H * scale.value) / 2 - 4)
+  ty.value = Math.round((r.height - CONTENT_H * scale.value) / 2 + 4)
 }
 
 function zoomBy(delta, pivotClientX = null, pivotClientY = null) {
@@ -166,7 +163,7 @@ function onWheel(e) {
 
 function onPointerDown(e) {
   if (e.button !== 0) return
-  if (e.target.closest?.('.hp-node, .hp-controls, .hp-legend')) return
+  if (e.target.closest?.('.uf-node, .hp-controls, .hp-legend')) return
   const startX = e.clientX
   const startY = e.clientY
   const origTx = tx.value
@@ -246,40 +243,34 @@ const focusedClients = computed(() => {
 
 const focusedIpSet = computed(() => new Set(focusedClients.value.map((c) => c.ip)))
 
-const visibleClientCards = computed(() => {
+const visibleClientNodes = computed(() => {
   const list = clientTopo.value.visible
   if (!list.length) return []
 
+  const gap = 96
+  const startCy = SPINE_Y - ((list.length - 1) * gap) / 2
+
   return list.map((c, idx) => {
-    const pCnt = c.outboundCounts.proxy || 0
-    const dCnt = c.outboundCounts.direct || 0
-    const bCnt = c.outboundCounts.block || 0
-    const sumCnt = Math.max(1, pCnt + dCnt + bCnt)
-    const pPct = Math.round((pCnt / sumCnt) * 100)
-    const dPct = Math.round((dCnt / sumCnt) * 100)
-    const bPct = bCnt > 0 ? Math.max(6, 100 - pPct - dPct) : 0
+    const cy = Math.round(startCy + idx * gap)
     const displayName = c.shortLabel.startsWith('.')
       ? `终端 ${c.shortLabel}`
-      : truncateText(c.ip, 16)
+      : truncateText(c.ip, 15)
+    const metricText = c.totalBytes > 0 ? formatBytes(c.totalBytes) : `${c.conns} 连接`
 
     return {
       ...c,
-      y: POS.clientsY[idx] ?? 44 + idx * 102,
+      cx: NODE_POS.clientX,
+      cy,
+      r: 24,
       displayName,
-      rateLabel: c.totalBytes > 0 ? formatBytes(c.totalBytes) : `${c.conns} 连`,
-      connLabel: `${c.conns} 连接`,
-      pPct,
-      dPct,
-      bPct,
+      subLine: `${c.ip} · ${metricText}`,
       selected: props.tracedClientIp === c.ip,
       dimmed: isTraceMode.value && !focusedIpSet.value.has(c.ip),
-      litClass:
-        props.reverseEgress && focusedIpSet.value.has(c.ip) ? `lit-${props.reverseEgress}` : '',
+      litTone: props.reverseEgress && focusedIpSet.value.has(c.ip) ? props.reverseEgress : '',
     }
   })
 })
 
-/* 实时速率与汇总 */
 const liveUpRate = computed(() => num(data.traffic?.up ?? props.runtimeInfo?.traffic?.rate?.upload_bps))
 const liveDownRate = computed(() => num(data.traffic?.down ?? props.runtimeInfo?.traffic?.rate?.download_bps))
 const totalRate = computed(() => liveUpRate.value + liveDownRate.value)
@@ -325,119 +316,55 @@ const totalActiveConns = computed(() => {
   return num(props.runtimeInfo?.traffic?.connections?.active ?? props.runtimeInfo?.traffic?.connections?.total)
 })
 
-/* ---------------- 节点文案与状态 ---------------- */
-// 01 宿主机协议栈
-const hostTag = computed(() => {
-  if (props.kernelRunning) return { text: '内核升级中', cls: 'tag-dns' }
-  if (props.hostKernelHasUpdate) return { text: '内核可升', cls: 'tag-dns' }
-  if (props.doctorHasIssues) return { text: '待体检', cls: 'tag-block' }
-  if (!props.sysAvailable) return { text: '仅数据面', cls: 'tag-ctrl' }
-  return { text: '最新', cls: 'tag-direct' }
+/* ---------------- 极简节点单行指标与状态圆点 ---------------- */
+const hostDotTone = computed(() => {
+  if (props.doctorHasIssues) return 'bad'
+  if (props.kernelRunning || props.hostKernelHasUpdate) return 'warn'
+  if (!props.sysAvailable) return 'idle'
+  return 'ok'
 })
 
-const hostTuneLine = computed(() => {
-  if (!props.sysAvailable) return 'honkd 控制面未连接'
+const hostMetaText = computed(() => {
+  if (!props.sysAvailable) return '控制面离线'
   const t = props.tuneData
-  const cc = String(t?.current?.tcp_congestion_control || t?.congestion_control || 'bbr').toUpperCase()
-  const qdisc = String(t?.current?.default_qdisc || t?.qdisc || 'fq').toUpperCase()
-  const bw = num(t?.params?.bandwidth_mbps || t?.bandwidth_mbps)
-  return bw > 0 ? `${cc} / ${qdisc} · ${bw}M` : `${cc} / ${qdisc} · 已就绪`
+  const cc = String(t?.current?.tcp_congestion_control || t?.congestion_control || 'BBR').toUpperCase()
+  const qdisc = String(t?.current?.default_qdisc || t?.qdisc || 'FQ').toUpperCase()
+  if (totalRate.value > 0) return `${cc}/${qdisc} · ${formatRate(totalRate.value)}`
+  return `${cc} / ${qdisc} · ${totalActiveConns.value} 连接`
 })
 
-const hostKernelLine = computed(() => {
-  const k = String(props.hostKernelText || '').trim()
-  if (!k || k === '—') return 'Linux 内核信息探测中'
-  return `Linux ${truncateText(k, 18)}`
-})
-
-const hostFootVal = computed(() => {
-  if (totalRate.value > 0) return formatRate(totalRate.value)
-  if (focusedStats.value.totalConns > 0) return `${focusedStats.value.totalConns} 条活跃连接`
-  return '0 B/s'
-})
-
-// 02 honk-core
-const engineVerShort = computed(() => truncateText(props.engineVer || 'honk-core', 14))
-
-const coreTag = computed(() => {
+const coreDotTone = computed(() => {
+  if (props.isSuspended) return 'warn'
   const u = props.upgradeSummary || {}
-  if (u.coreHasUpdate && u.geoHasUpdate) return { text: '核心+规则可升', cls: 'tag-dns' }
-  if (u.coreHasUpdate) return { text: '核心可升', cls: 'tag-dns' }
-  if (u.geoHasUpdate) return { text: 'GeoData可升', cls: 'tag-dns' }
-  return { text: engineVerShort.value, cls: 'tag-proxy' }
+  if (u.coreHasUpdate || u.geoHasUpdate) return 'warn'
+  return 'ok'
 })
 
-const coreLanIf = computed(() => {
-  const rt = props.runtimeInfo || data.runtime
-  const lan = rt?.datapath?.lan_interface || rt?.config?.lan_interface || rt?.lan_interface || 'eth0'
-  return truncateText(lan, 10)
+const coreMetaText = computed(() => {
+  if (props.isSuspended) return '已挂起 · 直连放行'
+  return `eBPF · ${totalActiveConns.value} 活跃连接`
 })
 
-const coreGeoShort = computed(() => {
-  if (props.geoUpdated) {
-    const m = String(props.geoUpdated).match(/(\d{1,2}[-/]\d{1,2})/)
-    if (m) return m[1]
-  }
-  const cnt = num(props.upgradeSummary?.geodataAssetCount)
-  return cnt > 0 ? `${cnt} 规则库` : '就绪'
-})
-
-const coreLine1 = computed(() => `eBPF tcx · ${coreLanIf.value} · ${props.dialMode || 'domain'}`)
-const coreLine2 = computed(() => `核心 ${engineVerShort.value} · GeoData ${coreGeoShort.value}`)
-const coreLine3 = computed(() => {
-  if (props.isSuspended) return '已挂起 · 仅直连放行'
-  return `转发中 · ${totalActiveConns.value} 条连接`
-})
-const coreFootVal = computed(() => `${focusedClients.value.length} 台活跃`)
-
-// 03 mosdns
-const dnsTag = computed(() => {
+const dnsDotTone = computed(() => {
   const u = props.upgradeSummary || {}
-  if (u.dnsNodeNeedsAttention) return { text: 'CN IP 可升', cls: 'tag-dns' }
-  if (dnsEngineActive.value) return { text: '已最新', cls: 'tag-direct' }
-  if (props.dnsEngine?.installed) return { text: '未启用', cls: 'tag-dns' }
-  return { text: '内置 DNS', cls: 'tag-ctrl' }
+  if (u.dnsNodeNeedsAttention) return 'warn'
+  return dnsEngineActive.value ? 'ok' : 'idle'
 })
 
-const dnsLine1 = computed(() => {
-  const eng = props.dnsEngine
-  if (eng?.installed) {
-    const cnP = eng.cn_port || 5353
-    const rmP = eng.remote_port || 5354
-    return `CN :${cnP} / 海外 :${rmP}`
-  }
-  return 'honk-core 内置分流解析'
-})
-
-const dnsLine2 = computed(() => {
+const dnsMetaText = computed(() => {
   const u = props.upgradeSummary || {}
   const cnt = num(u.cnIpCount ?? props.dnsEngine?.cn_ip?.entry_count)
-  const guard = Boolean(u.cnIpGuardActive ?? props.dnsEngine?.cn_ip?.guard_active)
-  if (cnt > 0) return `CN IP ${cnt.toLocaleString()} 条 · 防污染 ${guard ? 'ON' : 'OFF'}`
-  return `防污染 ${guard ? 'ON' : 'OFF'} · 等待规则库`
-})
-
-const dnsFootVal = computed(() => {
-  if (focusedStats.value.dnsConns > 0) return `${focusedStats.value.dnsConns} 活跃查询`
-  const cacheSize = num(props.dnsEngine?.cache_cn_size) + num(props.dnsEngine?.cache_remote_size)
-  if (cacheSize > 0) return `缓存 ${Math.round(cacheSize / 1024)}K`
-  return dnsEngineActive.value ? 'mosdns 就绪' : '内置解析'
+  if (cnt > 0) return `防污染 · ${cnt.toLocaleString()} 段`
+  return dnsEngineActive.value ? 'mosdns 分流就绪' : '内置 DNS 解析'
 })
 
 const dnsDim = computed(() => Boolean(props.reverseEgress && props.reverseEgress !== 'dns'))
 
-// 04 Proxy 代理出站
-const activeNodeObj = computed(() => data.activeNode || null)
 const activeNodeName = computed(() => {
-  const node = activeNodeObj.value
-  if (!node) return '未选择主节点'
+  const node = data.activeNode || null
+  if (!node) return '未配置节点'
   const raw = formatNodeDisplayName(node) || node.name || 'Proxy'
-  return truncateText(raw, 18)
-})
-const activeNodeDelay = computed(() => {
-  const node = activeNodeObj.value
-  const d = num(node?.delay ?? node?.latency ?? node?.rtt_ms)
-  return d > 0 ? `${Math.round(d)}ms` : ''
+  return truncateText(raw, 14)
 })
 
 const proxyDim = computed(
@@ -445,244 +372,160 @@ const proxyDim = computed(
     (Boolean(props.reverseEgress) && props.reverseEgress !== 'proxy') ||
     (Boolean(props.tracedClientIp) && focusedStats.value.proxyConns === 0)
 )
-const proxyFootVal = computed(() => {
-  if (focusedStats.value.proxyBytes > 0) return formatBytes(focusedStats.value.proxyBytes)
-  if (focusedStats.value.proxyConns > 0) return `${focusedStats.value.proxyConns} 连接`
-  if (!isTraceMode.value && totalRate.value > 0) return formatRate(totalRate.value)
-  return '0 连接'
+
+const proxyDotTone = computed(() => (data.activeNode ? 'ok' : 'warn'))
+
+const proxyMetaText = computed(() => {
+  const metric =
+    focusedStats.value.proxyBytes > 0
+      ? formatBytes(focusedStats.value.proxyBytes)
+      : `${focusedStats.value.proxyConns} 连接`
+  return `${activeNodeName.value} · ${metric}`
 })
 
-// Direct 国内直连
 const directDim = computed(
   () =>
     (Boolean(props.reverseEgress) && props.reverseEgress !== 'direct') ||
     (Boolean(props.tracedClientIp) && focusedStats.value.directConns === 0)
 )
-const directFootVal = computed(() => {
-  if (focusedStats.value.directBytes > 0) return formatBytes(focusedStats.value.directBytes)
-  if (focusedStats.value.directConns > 0) return `${focusedStats.value.directConns} 连接`
-  return '0 连接'
+
+const directMetaText = computed(() => {
+  if (focusedStats.value.directBytes > 0) return `CN 直通 · ${formatBytes(focusedStats.value.directBytes)}`
+  return `CN 直通 · ${focusedStats.value.directConns} 连接`
 })
 
-// Block 规则拦截
 const blockDim = computed(
   () =>
     (Boolean(props.reverseEgress) && props.reverseEgress !== 'block') ||
     (Boolean(props.tracedClientIp) && focusedStats.value.blockConns === 0)
 )
-const blockFootVal = computed(() => `${focusedStats.value.blockConns} 条拦截`)
 
-// Mistgate 控制面
-const mistgateSubLine = computed(() => {
-  if (props.subNodeCount > 0) {
-    return `${props.subNodeCount} 订阅节点 · ${props.localVmessCount} 本地 VMess`
-  }
-  return props.mistgateConfigured
-    ? `订阅已配置 · ${props.localVmessCount} 本地 VMess`
-    : `未配置订阅 · ${props.localVmessCount} 本地 VMess`
-})
+const blockMetaText = computed(() => `广告/遥测 · ${focusedStats.value.blockConns} 拦截`)
 
-/* ---------------- SVG 连线计算 ---------------- */
-function cubicPath(x1, y1, x2, y2) {
-  const dx = Math.max(28, Math.abs(x2 - x1) * 0.46)
+/* ---------------- UniFi 纤细平滑流光线（无箭头、无文字框） ---------------- */
+function smoothCurve(x1, y1, x2, y2) {
+  const dx = Math.max(36, Math.abs(x2 - x1) * 0.5)
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
-}
-
-function labelBoxWidth(text) {
-  let units = 0
-  for (const ch of String(text || '')) {
-    units += (ch.codePointAt(0) || 0) > 0x2e7f ? 1.85 : 1
-  }
-  return Math.max(54, Math.round(units * 6.8 + 16))
 }
 
 const isFlowPaused = computed(() => !props.flowEnabled || props.isSuspended)
 
 const edges = computed(() => {
   const out = []
-  const hostInX = POS.host.x
-  const hostInY = POS.host.y + POS.host.h / 2
-  const hostOutX = POS.host.x + POS.host.w
-  const hostOutY = hostInY
-  const coreInX = POS.core.x
-  const coreInY = POS.core.y + POS.core.h / 2
-  const coreOutX = POS.core.x + POS.core.w
-  const coreOutY = coreInY
+  const hostL = NODE_POS.host.cx - NODE_POS.host.r - 4
+  const hostR = NODE_POS.host.cx + NODE_POS.host.r + 4
+  const coreL = NODE_POS.core.cx - NODE_POS.core.r - 4
+  const coreR = NODE_POS.core.cx + NODE_POS.core.r + 4
 
-  // 1. LAN 终端 -> 01 宿主机协议栈
-  if (visibleClientCards.value.length > 0) {
-    for (const c of visibleClientCards.value) {
-      const x1 = POS.clientsX + POS.clientW
-      const y1 = c.y + POS.clientH / 2
+  // 1. LAN 终端 -> 宿主机网关
+  if (visibleClientNodes.value.length > 0) {
+    for (const c of visibleClientNodes.value) {
+      const x1 = c.cx + c.r + 4
       const active = !isTraceMode.value || focusedIpSet.value.has(c.ip)
       let tone = 'proxy'
-      if (props.reverseEgress === 'direct') tone = 'direct'
-      else if (props.reverseEgress === 'block') tone = 'block'
-      else if (props.reverseEgress === 'dns') tone = 'dns'
-      else tone = (c.outboundCounts.proxy || 0) >= (c.outboundCounts.direct || 0) ? 'proxy' : 'direct'
-
-      const width = Math.min(3.4, Math.max(1.6, 1.4 + Math.log10(Math.max(1, c.conns) + 1) * 1.4))
+      if (props.reverseEgress) tone = props.reverseEgress
+      else if ((c.outboundCounts.direct || 0) > (c.outboundCounts.proxy || 0)) tone = 'direct'
       out.push({
         id: `cli-${c.ip}`,
-        d: cubicPath(x1, y1, hostInX - 4, hostInY),
+        d: smoothCurve(x1, c.cy, hostL, NODE_POS.host.cy),
+        x1,
+        y1: c.cy,
+        x2: hostL,
+        y2: NODE_POS.host.cy,
         tone,
-        marker: `arr-${tone}`,
-        width,
         active,
-        flow: true,
-        dashed: false,
-        rev: false,
+        pulse: active && c.conns > 0,
       })
     }
   } else {
-    // 待机卡虚线连向宿主机（与顶部 44px 对齐）
+    const x1 = NODE_POS.clientX + 26
     out.push({
       id: 'cli-idle',
-      d: cubicPath(POS.clientsX + POS.clientW, POS.clientsY[0] + POS.clientH / 2, hostInX - 4, hostInY),
-      tone: 'ctrl',
-      marker: 'arr-ctrl',
-      width: 1.5,
+      d: smoothCurve(x1, SPINE_Y, hostL, NODE_POS.host.cy),
+      x1,
+      y1: SPINE_Y,
+      x2: hostL,
+      y2: NODE_POS.host.cy,
+      tone: 'idle',
       active: true,
-      flow: false,
+      pulse: false,
       dashed: true,
-      rev: false,
     })
   }
 
-  // 2. 01 宿主机协议栈 -> 02 honk-core
-  const corePipeLabel = totalRate.value > 0 ? formatRate(totalRate.value) : 'TCP/UDP'
+  // 2. 宿主机网关 -> honk-core
   out.push({
     id: 'host-core',
-    d: `M ${hostOutX} ${hostOutY} L ${coreInX - 4} ${coreInY}`,
+    d: `M ${hostR} ${NODE_POS.host.cy} L ${coreL} ${NODE_POS.core.cy}`,
+    x1: hostR,
+    y1: NODE_POS.host.cy,
+    x2: coreL,
+    y2: NODE_POS.core.cy,
     tone: 'proxy',
-    marker: 'arr-proxy',
-    width: 2.6,
     active: true,
-    flow: true,
-    dashed: false,
-    rev: false,
-    label: corePipeLabel,
-    lx: (hostOutX + coreInX) / 2,
-    ly: Math.min(hostOutY, coreInY) - 14,
+    pulse: totalActiveConns.value > 0 || totalRate.value > 0,
   })
 
-  // 3. 02 honk-core <-> 03 mosdns 双向垂直闭环
+  // 3. honk-core <-> mosdns 垂直耦合线（穿过标题下方留白）
+  const dnsY1 = NODE_POS.core.cy + 76
+  const dnsY2 = NODE_POS.dns.cy - NODE_POS.dns.r - 5
   const dnsAct = !props.reverseEgress || props.reverseEgress === 'dns'
-  const dnsMidY = (POS.core.y + POS.core.h + POS.dns.y) / 2
-  const dnsDownX = POS.core.x + 74
-  const dnsUpX = POS.core.x + 150
   out.push({
-    id: 'core-dns-down',
-    d: `M ${dnsDownX} ${POS.core.y + POS.core.h} L ${dnsDownX} ${POS.dns.y - 4}`,
+    id: 'core-dns',
+    d: `M ${NODE_POS.core.cx} ${dnsY1} L ${NODE_POS.dns.cx} ${dnsY2}`,
+    x1: NODE_POS.core.cx,
+    y1: dnsY1,
+    x2: NODE_POS.dns.cx,
+    y2: dnsY2,
     tone: 'dns',
-    marker: 'arr-dns',
-    width: 2,
     active: dnsAct,
-    flow: true,
-    dashed: false,
-    rev: false,
-    label: 'DNS 查询',
-    lx: POS.core.x + 28,
-    ly: dnsMidY,
-  })
-  out.push({
-    id: 'dns-core-up',
-    d: `M ${dnsUpX} ${POS.dns.y} L ${dnsUpX} ${POS.core.y + POS.core.h + 4}`,
-    tone: 'dns',
-    marker: 'arr-dns',
-    width: 1.8,
-    active: dnsAct,
-    flow: true,
-    dashed: false,
-    rev: true,
-    label: '分流回写',
-    lx: POS.core.x + 196,
-    ly: dnsMidY,
+    pulse: dnsAct && dnsEngineActive.value,
   })
 
-  // 4. 02 honk-core -> 04 Proxy 代理出站
-  const egressMidX = Math.round((coreOutX + POS.proxy.x) / 2)
+  // 4. honk-core -> 全球代理 / 国内直连 / 规则拦截
+  const pX2 = NODE_POS.proxy.cx - NODE_POS.proxy.r - 4
   const pAct = !proxyDim.value && (!props.tracedClientIp || focusedStats.value.proxyConns > 0)
-  const pLabel =
-    focusedStats.value.proxyConns > 0
-      ? `Proxy · ${focusedStats.value.proxyConns}`
-      : 'Proxy'
   out.push({
     id: 'core-proxy',
-    d: cubicPath(coreOutX, coreOutY - 18, POS.proxy.x - 4, POS.proxy.y + POS.proxy.h / 2),
+    d: smoothCurve(coreR, NODE_POS.core.cy - 6, pX2, NODE_POS.proxy.cy),
+    x1: coreR,
+    y1: NODE_POS.core.cy - 6,
+    x2: pX2,
+    y2: NODE_POS.proxy.cy,
     tone: 'proxy',
-    marker: 'arr-proxy',
-    width: focusedStats.value.proxyConns > 0 ? 2.6 : 1.9,
     active: pAct,
-    flow: focusedStats.value.proxyConns > 0 || !isTraceMode.value,
-    dashed: false,
-    rev: false,
-    label: pLabel,
-    lx: egressMidX,
-    ly: 146,
+    pulse: pAct && (focusedStats.value.proxyConns > 0 || totalRate.value > 0),
   })
 
-  // 5. 02 honk-core -> Direct 国内直连
+  const dX2 = NODE_POS.direct.cx - NODE_POS.direct.r - 4
   const dAct = !directDim.value && (!props.tracedClientIp || focusedStats.value.directConns > 0)
-  const dLabel =
-    focusedStats.value.directConns > 0
-      ? `Direct · ${focusedStats.value.directConns}`
-      : 'Direct'
   out.push({
     id: 'core-direct',
-    d: cubicPath(coreOutX, coreOutY, POS.direct.x - 4, POS.direct.y + POS.direct.h / 2),
+    d: `M ${coreR} ${NODE_POS.core.cy} L ${dX2} ${NODE_POS.direct.cy}`,
+    x1: coreR,
+    y1: NODE_POS.core.cy,
+    x2: dX2,
+    y2: NODE_POS.direct.cy,
     tone: 'direct',
-    marker: 'arr-direct',
-    width: focusedStats.value.directConns > 0 ? 2.4 : 1.8,
     active: dAct,
-    flow: focusedStats.value.directConns > 0 || !isTraceMode.value,
-    dashed: false,
-    rev: false,
-    label: dLabel,
-    lx: egressMidX,
-    ly: 222,
+    pulse: dAct && focusedStats.value.directConns > 0,
   })
 
-  // 6. 02 honk-core -> Block 规则拦截
+  const bX2 = NODE_POS.block.cx - NODE_POS.block.r - 4
   const bAct = !blockDim.value && (!props.tracedClientIp || focusedStats.value.blockConns > 0)
-  const bLabel =
-    focusedStats.value.blockConns > 0
-      ? `DROP · ${focusedStats.value.blockConns}`
-      : 'DROP'
   out.push({
     id: 'core-block',
-    d: cubicPath(coreOutX, coreOutY + 18, POS.block.x - 4, POS.block.y + POS.block.h / 2),
+    d: smoothCurve(coreR, NODE_POS.core.cy + 6, bX2, NODE_POS.block.cy),
+    x1: coreR,
+    y1: NODE_POS.core.cy + 6,
+    x2: bX2,
+    y2: NODE_POS.block.cy,
     tone: 'block',
-    marker: 'arr-block',
-    width: 1.8,
     active: bAct,
-    flow: focusedStats.value.blockConns > 0,
-    dashed: false,
-    rev: false,
-    label: bLabel,
-    lx: egressMidX,
-    ly: 296,
+    pulse: bAct && focusedStats.value.blockConns > 0,
   })
 
-  // 7. Mistgate 订阅源 -> 04 Proxy（右侧虚线控制面反馈弧）
-  const subMidY = POS.sub.y + POS.sub.h / 2
-  const proxyMidY = POS.proxy.y + POS.proxy.h / 2
-  out.push({
-    id: 'sub-proxy-ctrl',
-    d: `M ${POS.sub.x + POS.sub.w + 2} ${subMidY} C ${POS.sub.x + POS.sub.w + 38} ${subMidY}, ${POS.proxy.x + POS.proxy.w + 38} ${proxyMidY}, ${POS.proxy.x + POS.proxy.w + 4} ${proxyMidY}`,
-    tone: 'ctrl',
-    marker: 'arr-ctrl',
-    width: 1.5,
-    active: !isTraceMode.value,
-    flow: false,
-    dashed: true,
-    rev: false,
-  })
-
-  return out.map((e) => ({
-    ...e,
-    bw: e.label ? labelBoxWidth(e.label) : 0,
-  }))
+  return out
 })
 
 const legendItems = [
@@ -709,357 +552,269 @@ watch(
     @wheel="onWheel"
   >
     <div class="hp-stage" :style="stageStyle">
-      <!-- 区域标题 -->
-      <div class="zone-title" :style="{ left: `${POS.clientsX}px`, top: '14px' }">LAN 终端</div>
-      <div class="zone-title" :style="{ left: `${POS.host.x}px`, top: '14px' }">网关处理管线</div>
-      <div class="zone-title" :style="{ left: `${POS.proxy.x}px`, top: '14px' }">出站分流</div>
-
-      <!-- SVG 连线与流动光束层 -->
-      <svg class="hp-svg" viewBox="0 0 1200 540" aria-hidden="true">
-        <defs>
-          <marker id="arr-proxy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-            <path d="M1 1.5 L9 5 L1 8.5 z" class="arr-fill-proxy" />
-          </marker>
-          <marker id="arr-direct" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-            <path d="M1 1.5 L9 5 L1 8.5 z" class="arr-fill-direct" />
-          </marker>
-          <marker id="arr-dns" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-            <path d="M1 1.5 L9 5 L1 8.5 z" class="arr-fill-dns" />
-          </marker>
-          <marker id="arr-block" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-            <path d="M1 1.5 L9 5 L1 8.5 z" class="arr-fill-block" />
-          </marker>
-          <marker id="arr-ctrl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-            <path d="M1 1.5 L9 5 L1 8.5 z" class="arr-fill-ctrl" />
-          </marker>
-        </defs>
-
-        <g>
-          <template v-for="edge in edges" :key="edge.id">
-            <path
-              class="edge-path"
-              :class="`edge-stroke-${edge.tone}`"
-              :d="edge.d"
-              :stroke-width="edge.width"
-              :opacity="edge.active ? 0.92 : 0.12"
-              :stroke-dasharray="edge.dashed ? '5 5' : undefined"
-              :marker-end="edge.marker ? `url(#${edge.marker})` : undefined"
-            />
-            <path
-              v-if="edge.flow && !edge.dashed && edge.active"
-              class="edge-flow"
-              :class="{ rev: edge.rev, paused: isFlowPaused }"
-              :d="edge.d"
-              :stroke-width="Math.max(1.3, edge.width - 0.5)"
-              :opacity="isFlowPaused ? 0 : 0.68"
-            />
-            <g v-if="edge.label && edge.active">
-              <rect
-                class="edge-lbl-bg"
-                :x="edge.lx - edge.bw / 2"
-                :y="edge.ly - 10"
-                :width="edge.bw"
-                height="20"
-                rx="6"
-              />
-              <text class="edge-lbl-txt" :x="edge.lx" :y="edge.ly">{{ edge.label }}</text>
-            </g>
-          </template>
+      <!-- UniFi 纤细平滑轨道与柔光脉冲层（无箭头、无文字框） -->
+      <svg class="hp-svg" :viewBox="`0 0 ${CONTENT_W} ${CONTENT_H}`" aria-hidden="true">
+        <g v-for="edge in edges" :key="edge.id">
+          <path
+            class="uf-track"
+            :class="[`tone-${edge.tone}`, { active: edge.active, dim: !edge.active }]"
+            :d="edge.d"
+            :stroke-dasharray="edge.dashed ? '4 5' : undefined"
+          />
+          <path
+            v-if="edge.pulse && !isFlowPaused && !edge.dashed"
+            class="uf-pulse"
+            :class="`pulse-${edge.tone}`"
+            :d="edge.d"
+            pathLength="100"
+          />
+          <circle
+            v-if="edge.active"
+            class="uf-port"
+            :class="`port-${edge.tone}`"
+            :cx="edge.x2"
+            :cy="edge.y2"
+            r="2.4"
+          />
         </g>
       </svg>
 
-      <!-- HTML 拓扑节点卡片层 -->
+      <!-- UniFi 硬件/服务图标圆章层 -->
       <div class="hp-node-layer">
-        <!-- 第 1 列：LAN 在线终端 -->
-        <template v-if="visibleClientCards.length > 0">
+        <!-- 第 1 列：在线终端圆章 -->
+        <template v-if="visibleClientNodes.length > 0">
           <div
-            v-for="cli in visibleClientCards"
+            v-for="cli in visibleClientNodes"
             :key="cli.ip"
-            class="hp-node hp-client"
-            :class="[{ selected: cli.selected, dim: cli.dimmed }, cli.litClass]"
-            :style="{
-              left: `${POS.clientsX}px`,
-              top: `${cli.y}px`,
-              width: `${POS.clientW}px`,
-              height: `${POS.clientH}px`,
-            }"
+            class="uf-node uf-node-sm"
+            :class="[
+              { selected: cli.selected, dim: cli.dimmed },
+              cli.litTone ? `lit-${cli.litTone}` : '',
+            ]"
+            :style="{ left: `${cli.cx}px`, top: `${cli.cy}px` }"
             role="button"
             tabindex="0"
-            :title="`点击追踪终端 ${cli.ip}`"
+            :title="`点击追踪终端 ${cli.ip}（P:${cli.outboundCounts.proxy} D:${cli.outboundCounts.direct} B:${cli.outboundCounts.block}）`"
             @click.stop="emit('trace-client', cli.ip)"
             @keydown.enter.prevent="emit('trace-client', cli.ip)"
           >
-            <div class="cl-row">
-              <div class="cl-id-box">
-                <div class="cl-name">{{ cli.displayName }}</div>
-                <div class="cl-ip mono">{{ cli.ip }}</div>
-              </div>
-              <div class="cl-rate-box">
-                <div class="cl-rate mono">{{ cli.rateLabel }}</div>
-                <div class="cl-conns mono">{{ cli.connLabel }}</div>
-              </div>
+            <div class="uf-medallion">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="12" rx="2" />
+                <path d="M8 20h8M12 16v4" />
+              </svg>
+              <i class="uf-dot ok"></i>
             </div>
-            <div class="cl-bar" aria-hidden="true">
-              <div class="cl-seg-p" :style="{ width: `${cli.pPct}%` }"></div>
-              <div class="cl-seg-d" :style="{ width: `${cli.dPct}%` }"></div>
-              <div class="cl-seg-b" :style="{ width: `${cli.bPct}%` }"></div>
-            </div>
-            <div class="nd-foot cl-foot">
-              <span class="mono">P {{ cli.outboundCounts.proxy }} · D {{ cli.outboundCounts.direct }}</span>
-              <span class="mono" :class="cli.outboundCounts.block ? 'cl-block-hi' : 'cl-block-zero'">
-                B {{ cli.outboundCounts.block }}
-              </span>
+            <div class="uf-caption">
+              <div class="uf-title">{{ cli.displayName }}</div>
+              <div class="uf-meta mono">{{ cli.subLine }}</div>
             </div>
           </div>
 
-          <!-- 超出 4 台终端的紧凑溢出提示胶囊 -->
-          <div
+          <button
             v-if="clientTopo.overflowCount > 0"
-            class="hp-node hp-client-overflow"
+            type="button"
+            class="uf-overflow-pill mono"
             :style="{
-              left: `${POS.clientsX}px`,
-              top: `${POS.clientsY[3] + POS.clientH + 10}px`,
-              width: `${POS.clientW}px`,
+              left: `${NODE_POS.clientX}px`,
+              top: `${visibleClientNodes[visibleClientNodes.length - 1].cy + 64}px`,
             }"
-            role="button"
-            tabindex="0"
-            title="还有更多在线终端，点击查看全部代理来源"
             @click.stop="emit('reverse-egress', 'proxy')"
-            @keydown.enter.prevent="emit('reverse-egress', 'proxy')"
           >
-            <span class="mono">+{{ clientTopo.overflowCount }} 台在线终端</span>
-            <span class="nd-hint">全部 →</span>
-          </div>
+            +{{ clientTopo.overflowCount }} 台终端
+          </button>
         </template>
 
-        <!-- 无活跃连接时的友好在线待机卡 -->
+        <!-- 无活跃终端时的极简待机圆章 -->
         <div
           v-else
-          class="hp-node hp-client hp-client-idle"
-          :style="{
-            left: `${POS.clientsX}px`,
-            top: '44px',
-            width: `${POS.clientW}px`,
-            height: `${POS.clientH}px`,
-          }"
+          class="uf-node uf-node-sm is-idle"
+          :style="{ left: `${NODE_POS.clientX}px`, top: `${SPINE_Y}px` }"
           role="button"
           tabindex="0"
-          title="当前暂无活跃连接，点击跳转概览"
+          title="暂无活跃终端连接，点击查看概览"
           @click.stop="emit('route', '/overview')"
           @keydown.enter.prevent="emit('route', '/overview')"
         >
-          <div class="nd-hd">
-            <span class="nd-name">LAN 终端待机</span>
-            <span class="nd-tag tag-direct mono">在线</span>
+          <div class="uf-medallion">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <path d="M8 20h8M12 16v4" />
+            </svg>
+            <i class="uf-dot idle"></i>
           </div>
-          <div class="nd-sub mono">暂无活跃连接流</div>
-          <div class="nd-foot cl-foot">
-            <span class="mono">0 台活跃</span>
-            <span class="nd-hint">概览 →</span>
+          <div class="uf-caption">
+            <div class="uf-title">局域网终端</div>
+            <div class="uf-meta">暂无活跃连接</div>
           </div>
         </div>
 
-        <!-- 第 2 列：01 宿主机协议栈 -->
+        <!-- 第 2 列：宿主机网关 (Host Rack Appliance) -->
         <div
-          class="hp-node"
+          class="uf-node uf-node-lg"
           :class="{ selected: activeTab === 'host' }"
-          :style="{
-            left: `${POS.host.x}px`,
-            top: `${POS.host.y}px`,
-            width: `${POS.host.w}px`,
-            height: `${POS.host.h}px`,
-          }"
+          :style="{ left: `${NODE_POS.host.cx}px`, top: `${NODE_POS.host.cy}px` }"
           role="button"
           tabindex="0"
+          :title="`宿主机与内核调优 · ${hostKernelText || 'Linux'}`"
           @click.stop="emit('navigate', 'host')"
           @keydown.enter.prevent="emit('navigate', 'host')"
         >
-          <div class="nd-hd">
-            <span class="nd-name"><span class="nd-step mono">01</span><span>宿主机协议栈</span></span>
-            <span class="nd-tag mono" :class="hostTag.cls">{{ hostTag.text }}</span>
+          <div class="uf-medallion">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2.5" y="5" width="19" height="6" rx="1.6" />
+              <rect x="2.5" y="13" width="19" height="6" rx="1.6" />
+              <circle cx="6.2" cy="8" r="0.9" fill="currentColor" stroke="none" />
+              <circle cx="6.2" cy="16" r="0.9" fill="currentColor" stroke="none" />
+              <path d="M14 8h4M14 16h4" />
+            </svg>
+            <i class="uf-dot" :class="hostDotTone"></i>
           </div>
-          <div class="nd-sub mono" :title="hostTuneLine">{{ hostTuneLine }}</div>
-          <div class="nd-sub mono" :title="hostKernelText">{{ hostKernelLine }}</div>
-          <div class="nd-foot">
-            <span class="nd-val mono">{{ hostFootVal }}</span>
-            <span class="nd-hint">调优 / 内核 <span class="nd-arr">→</span></span>
+          <div class="uf-caption">
+            <div class="uf-title">宿主机网关</div>
+            <div class="uf-meta mono">{{ hostMetaText }}</div>
           </div>
         </div>
 
-        <!-- 第 3 列上：02 honk-core -->
+        <!-- 第 3 列主轴：honk-core 数据面引擎 -->
         <div
-          class="hp-node"
+          class="uf-node uf-node-lg uf-node-core"
           :class="{ selected: activeTab === 'general' }"
-          :style="{
-            left: `${POS.core.x}px`,
-            top: `${POS.core.y}px`,
-            width: `${POS.core.w}px`,
-            height: `${POS.core.h}px`,
-          }"
+          :style="{ left: `${NODE_POS.core.cx}px`, top: `${NODE_POS.core.cy}px` }"
           role="button"
           tabindex="0"
+          :title="`honk-core 数据面内核 (${engineVer || 'v0.1'}) · 点击配置运行参数与升级`"
           @click.stop="emit('navigate', 'general')"
           @keydown.enter.prevent="emit('navigate', 'general')"
         >
-          <div class="nd-hd">
-            <span class="nd-name"><span class="nd-step mono">02</span><span>honk-core</span></span>
-            <span class="nd-tag mono" :class="coreTag.cls">{{ coreTag.text }}</span>
+          <div class="uf-medallion">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="2.4" />
+              <rect x="9.5" y="9.5" width="5" height="5" rx="1" />
+              <path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" />
+            </svg>
+            <i class="uf-dot" :class="coreDotTone"></i>
           </div>
-          <div class="nd-sub mono" :title="coreLine1">{{ coreLine1 }}</div>
-          <div class="nd-sub mono" :title="coreLine2">{{ coreLine2 }}</div>
-          <div class="nd-sub mono" :title="coreLine3">{{ coreLine3 }}</div>
-          <div class="nd-foot">
-            <span class="nd-val mono">{{ coreFootVal }}</span>
-            <span class="nd-hint">参数 / 升级 <span class="nd-arr">→</span></span>
+          <div class="uf-caption">
+            <div class="uf-title">honk-core</div>
+            <div class="uf-meta mono">{{ coreMetaText }}</div>
           </div>
         </div>
 
-        <!-- 第 3 列下：03 mosdns -->
+        <!-- 第 3 列下方：mosdns 分流引擎 -->
         <div
-          class="hp-node"
+          class="uf-node uf-node-sm"
           :class="{
             selected: activeTab === 'dns',
             dim: dnsDim,
             'lit-dns': reverseEgress === 'dns',
           }"
-          :style="{
-            left: `${POS.dns.x}px`,
-            top: `${POS.dns.y}px`,
-            width: `${POS.dns.w}px`,
-            height: `${POS.dns.h}px`,
-          }"
+          :style="{ left: `${NODE_POS.dns.cx}px`, top: `${NODE_POS.dns.cy}px` }"
           role="button"
           tabindex="0"
+          title="mosdns 防污染分流解析引擎"
           @click.stop="emit('navigate', 'dns')"
           @keydown.enter.prevent="emit('navigate', 'dns')"
         >
-          <div class="nd-hd">
-            <span class="nd-name"><span class="nd-step mono">03</span><span>mosdns</span></span>
-            <span class="nd-tag mono" :class="dnsTag.cls">{{ dnsTag.text }}</span>
+          <div class="uf-medallion">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3L4 7.2 12 11.4 20 7.2 12 3z" />
+              <path d="M4 12l8 4.2 8-4.2" />
+              <path d="M4 16.8L12 21l8-4.2" />
+            </svg>
+            <i class="uf-dot" :class="dnsDotTone"></i>
           </div>
-          <div class="nd-sub mono" :title="dnsLine1">{{ dnsLine1 }}</div>
-          <div class="nd-sub mono" :title="dnsLine2">{{ dnsLine2 }}</div>
-          <div class="nd-foot">
-            <span class="nd-val mono">{{ dnsFootVal }}</span>
-            <span class="nd-hint">规则库 / 预热 <span class="nd-arr">→</span></span>
+          <div class="uf-caption">
+            <div class="uf-title">mosdns 解析</div>
+            <div class="uf-meta mono">{{ dnsMetaText }}</div>
           </div>
         </div>
 
-        <!-- 第 4 列上：04 Proxy 代理出站（唯一 Proxy 卡片） -->
+        <!-- 第 4 列上：全球代理出站（含 Mistgate 订阅管理） -->
         <div
-          class="hp-node"
+          class="uf-node uf-node-sm"
           :class="{
             selected: activeTab === 'subscription',
             dim: proxyDim,
             'lit-proxy': reverseEgress === 'proxy',
           }"
-          :style="{
-            left: `${POS.proxy.x}px`,
-            top: `${POS.proxy.y}px`,
-            width: `${POS.proxy.w}px`,
-            height: `${POS.proxy.h}px`,
-          }"
+          :style="{ left: `${NODE_POS.proxy.cx}px`, top: `${NODE_POS.proxy.cy}px` }"
           role="button"
           tabindex="0"
+          title="点击管理代理出站与 Mistgate 订阅源"
           @click.stop="emit('navigate', 'subscription')"
           @keydown.enter.prevent="emit('navigate', 'subscription')"
         >
-          <div class="nd-hd">
-            <span class="nd-name"><span class="nd-step mono">04</span><span>Proxy 代理出站</span></span>
-            <span class="nd-tag tag-proxy mono">Proxy</span>
+          <div class="uf-medallion tone-proxy">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="8.5" />
+              <ellipse cx="12" cy="12" rx="3.8" ry="8.5" />
+              <path d="M3.8 12h16.4" />
+            </svg>
+            <i class="uf-dot" :class="proxyDotTone"></i>
           </div>
-          <div class="nd-sub mono" :title="activeNodeName">
-            主节点：{{ activeNodeName }}<template v-if="activeNodeDelay"> · {{ activeNodeDelay }}</template>
-          </div>
-          <div class="nd-foot">
-            <span class="nd-val mono">{{ proxyFootVal }}</span>
-            <span class="nd-hint">节点 / 订阅 <span class="nd-arr">→</span></span>
+          <div class="uf-caption">
+            <div class="uf-title">全球代理</div>
+            <div class="uf-meta mono">{{ proxyMetaText }}</div>
           </div>
         </div>
 
-        <!-- 第 4 列中：Direct 国内直连 -->
+        <!-- 第 4 列中：国内直连 -->
         <div
-          class="hp-node"
+          class="uf-node uf-node-sm"
           :class="{
             dim: directDim,
             'lit-direct': reverseEgress === 'direct',
           }"
-          :style="{
-            left: `${POS.direct.x}px`,
-            top: `${POS.direct.y}px`,
-            width: `${POS.direct.w}px`,
-            height: `${POS.direct.h}px`,
-          }"
+          :style="{ left: `${NODE_POS.direct.cx}px`, top: `${NODE_POS.direct.cy}px` }"
           role="button"
           tabindex="0"
+          title="点击反查直连流量来源终端"
           @click.stop="emit('reverse-egress', 'direct')"
           @keydown.enter.prevent="emit('reverse-egress', 'direct')"
         >
-          <div class="nd-hd">
-            <span class="nd-name">Direct 国内直连</span>
-            <span class="nd-tag tag-direct mono">WAN</span>
+          <div class="uf-medallion tone-direct">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z" />
+            </svg>
+            <i class="uf-dot ok"></i>
           </div>
-          <div class="nd-sub mono">geosite:cn / geoip:cn 直通</div>
-          <div class="nd-foot">
-            <span class="nd-val mono">{{ directFootVal }}</span>
-            <span class="nd-hint">反查来源 →</span>
+          <div class="uf-caption">
+            <div class="uf-title">国内直连</div>
+            <div class="uf-meta mono">{{ directMetaText }}</div>
           </div>
         </div>
 
-        <!-- 第 4 列下：Block 规则拦截 -->
+        <!-- 第 4 列下：规则拦截 -->
         <div
-          class="hp-node"
+          class="uf-node uf-node-sm"
           :class="{
             dim: blockDim,
             'lit-block': reverseEgress === 'block',
           }"
-          :style="{
-            left: `${POS.block.x}px`,
-            top: `${POS.block.y}px`,
-            width: `${POS.block.w}px`,
-            height: `${POS.block.h}px`,
-          }"
+          :style="{ left: `${NODE_POS.block.cx}px`, top: `${NODE_POS.block.cy}px` }"
           role="button"
           tabindex="0"
+          title="点击管理广告与隐私拦截规则"
           @click.stop="emit('route', '/rules')"
           @keydown.enter.prevent="emit('route', '/rules')"
         >
-          <div class="nd-hd">
-            <span class="nd-name">Block 规则拦截</span>
-            <span class="nd-tag tag-block mono">DROP</span>
+          <div class="uf-medallion tone-block">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3l7.5 3.2v5.3c0 4.8-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.7-7.5-9.5V6.2L12 3z" />
+              <path d="M9.5 9.5l5 5M14.5 9.5l-5 5" />
+            </svg>
+            <i class="uf-dot idle"></i>
           </div>
-          <div class="nd-sub mono">广告 / 遥测黑名单</div>
-          <div class="nd-foot">
-            <span class="nd-val mono">DNS + 路由拦截</span>
-            <span class="nd-hint">拦截规则 →</span>
+          <div class="uf-caption">
+            <div class="uf-title">规则拦截</div>
+            <div class="uf-meta mono">{{ blockMetaText }}</div>
           </div>
-        </div>
-
-        <!-- 第 4 列底虚线框：Mistgate 订阅源（控制面） -->
-        <div
-          class="hp-node hp-node-ctrl"
-          :class="{ dim: isTraceMode }"
-          :style="{
-            left: `${POS.sub.x}px`,
-            top: `${POS.sub.y}px`,
-            width: `${POS.sub.w}px`,
-            height: `${POS.sub.h}px`,
-          }"
-          role="button"
-          tabindex="0"
-          @click.stop="emit('navigate', 'subscription')"
-          @keydown.enter.prevent="emit('navigate', 'subscription')"
-        >
-          <div class="nd-hd">
-            <span class="nd-name nd-name-muted">Mistgate 订阅源</span>
-            <span class="nd-tag tag-ctrl mono">控制面</span>
-          </div>
-          <div class="nd-sub mono" :title="mistgateSubLine">{{ mistgateSubLine }}</div>
         </div>
       </div>
     </div>
 
-    <!-- 左下角出站反查图例浮层 -->
+    <!-- 左下角出站反查图例 -->
     <div class="hp-legend" role="group" aria-label="按出站反查来源">
       <button
         v-for="item in legendItems"
@@ -1085,11 +840,11 @@ watch(
         type="button"
         class="hp-ctrl-btn hp-ctrl-toggle"
         :class="{ on: flowEnabled }"
-        title="切换流向光束动画"
+        title="切换流光线动效"
         @click.stop="emit('toggle-flow')"
       >
         <i class="hp-ctrl-dot" :class="{ on: flowEnabled }"></i>
-        <span>动效</span>
+        <span>流光</span>
       </button>
       <button
         type="button"
@@ -1111,11 +866,9 @@ watch(
   overflow: hidden;
   user-select: none;
   touch-action: none;
-  background-color: var(--hp-canvas-bg, #111519);
-  background-image:
-    radial-gradient(circle at 46% 42%, var(--hp-radial-glow, rgba(85, 107, 178, 0.08)), transparent 58%),
-    radial-gradient(var(--hp-dot-grid, rgba(255, 255, 255, 0.05)) 1px, transparent 1px);
-  background-size: 100% 100%, 22px 22px;
+  background-color: var(--hp-canvas-bg, #0e1217);
+  background-image: radial-gradient(var(--hp-dot-grid, rgba(255, 255, 255, 0.04)) 1px, transparent 1px);
+  background-size: 24px 24px;
   cursor: grab;
 }
 
@@ -1128,429 +881,298 @@ watch(
   inset: 0;
   transform-origin: 0 0;
   will-change: transform;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .hp-canvas-wrap.panning .hp-stage {
   transition: none;
 }
 
-.hp-svg {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 1200px;
-  height: 540px;
-  overflow: visible;
-  pointer-events: none;
-}
-
+.hp-svg,
 .hp-node-layer {
   position: absolute;
   top: 0;
   left: 0;
-  width: 1200px;
-  height: 540px;
+  width: 940px;
+  height: 430px;
+  overflow: visible;
   pointer-events: none;
 }
 
-.zone-title {
-  position: absolute;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--ink-3);
-  text-transform: uppercase;
-  pointer-events: none;
-  white-space: nowrap;
-}
-
-/* ── 拓扑节点卡片（UniFi 风格圆角、清晰层次、细腻悬停微交互） ── */
-.hp-node {
-  position: absolute;
-  pointer-events: auto;
-  box-sizing: border-box;
-  background: var(--card-bg);
-  border: 1px solid var(--line-soft);
-  border-radius: 12px;
-  padding: 10px 12px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  transition:
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.15s ease,
-    box-shadow 0.16s ease,
-    opacity 0.18s ease,
-    background 0.15s ease;
-  box-shadow: var(--hp-node-shadow, 0 2px 6px rgba(15, 23, 42, 0.045), 0 8px 20px rgba(15, 23, 42, 0.03));
-}
-
-.hp-node:hover,
-.hp-node:focus-visible {
-  outline: none;
-  transform: translateY(-1.5px);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
-  background: var(--hp-card-hi, var(--card-bg));
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
-}
-
-.hp-node.selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent), 0 8px 24px var(--accent-wash);
-  background: var(--hp-card-hi, var(--card-bg));
-}
-
-.hp-node.dim {
-  opacity: 0.24;
-}
-
-.hp-node.lit-proxy {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-.hp-node.lit-direct {
-  border-color: var(--ok);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 55%, transparent);
-}
-
-.hp-node.lit-dns {
-  border-color: var(--warn);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent);
-}
-
-.hp-node.lit-block {
-  border-color: var(--bad);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bad) 55%, transparent);
-}
-
-.hp-node-ctrl {
-  border-style: dashed;
-  justify-content: center;
-  gap: 5px;
-}
-
-.nd-hd {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 2px;
-}
-
-.nd-name {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--ink);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.3;
-}
-
-.nd-step {
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  padding: 2.5px 5px;
-  border-radius: 5px;
-  color: var(--ink-3);
-  background: var(--subtle-fill);
-  border: 1px solid var(--line-soft);
-  flex-shrink: 0;
-}
-
-.hp-node.selected .nd-step {
-  color: var(--accent);
-  background: var(--accent-wash);
-  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
-}
-
-.nd-name-muted {
-  color: var(--ink-2);
-}
-
-.nd-tag {
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  line-height: 1.25;
-  padding: 1.5px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--line-soft);
-  color: var(--ink-2);
-  background: var(--subtle-fill);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.tag-proxy {
-  color: var(--hp-proxy-ink, var(--accent));
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-  background: var(--accent-wash);
-}
-
-.tag-direct {
-  color: var(--hp-direct-ink, var(--ok));
-  border-color: color-mix(in srgb, var(--ok) 42%, transparent);
-  background: var(--hp-direct-soft, color-mix(in srgb, var(--ok) 14%, transparent));
-}
-
-.tag-dns {
-  color: var(--hp-dns-ink, var(--warn));
-  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
-  background: var(--hp-dns-soft, color-mix(in srgb, var(--warn) 14%, transparent));
-}
-
-.tag-block {
-  color: var(--hp-block-ink, var(--bad));
-  border-color: color-mix(in srgb, var(--bad) 42%, transparent);
-  background: var(--hp-block-soft, color-mix(in srgb, var(--bad) 14%, transparent));
-}
-
-.tag-ctrl {
-  color: var(--ink-2);
-  border-style: dashed;
-}
-
-.nd-sub {
-  font-size: var(--fs-xs);
-  color: var(--ink-2);
-  line-height: 1.38;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nd-foot {
-  margin-top: 4px;
-  padding-top: 5px;
-  border-top: 1px solid var(--line-soft);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--fs-xs);
-  color: var(--ink-2);
-  gap: 6px;
-}
-
-.nd-val {
-  font-size: var(--fs-xs);
-  color: var(--ink);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nd-hint {
-  font-size: var(--fs-2xs);
-  color: var(--hp-proxy-ink, var(--accent));
-  white-space: nowrap;
-  flex-shrink: 0;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.nd-arr {
-  display: inline-block;
-  transition: transform 0.15s ease;
-}
-
-.hp-node:hover .nd-arr {
-  transform: translateX(2px);
-}
-
-/* ── 终端卡片 ── */
-.hp-client {
-  padding: 9px 11px;
-}
-
-.hp-client-idle {
-  border-style: dashed;
-}
-
-.hp-client-overflow {
-  height: 28px;
-  padding: 0 11px;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--fs-xs);
-  color: var(--ink-2);
-  border-style: dashed;
-  border-radius: 10px;
-}
-
-.cl-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.cl-id-box {
-  min-width: 0;
-  flex: 1;
-}
-
-.cl-name {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.25;
-}
-
-.cl-ip {
-  font-size: var(--fs-2xs);
-  color: var(--ink-3);
-  margin-top: 1px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cl-rate-box {
-  text-align: right;
-  flex-shrink: 0;
-}
-
-.cl-rate {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--ink);
-  white-space: nowrap;
-  line-height: 1.25;
-}
-
-.cl-conns {
-  font-size: var(--fs-2xs);
-  color: var(--ink-3);
-  margin-top: 1px;
-  white-space: nowrap;
-}
-
-.cl-bar {
-  margin-top: 5px;
-  height: 4px;
-  border-radius: 99px;
-  background: var(--hp-bar-track, rgba(255, 255, 255, 0.08));
-  overflow: hidden;
-  display: flex;
-}
-
-.cl-seg-p {
-  background: var(--accent);
-}
-
-.cl-seg-d {
-  background: var(--ok);
-}
-
-.cl-seg-b {
-  background: var(--bad);
-}
-
-.cl-foot {
-  margin-top: 5px;
-  padding-top: 4px;
-  font-size: var(--fs-2xs);
-}
-
-.cl-block-hi {
-  color: var(--hp-block-ink, var(--bad));
-  font-weight: 600;
-}
-
-.cl-block-zero {
-  color: var(--ink-3);
-}
-
-/* ── SVG 箭头与连线动效（直连全局主题 Token） ── */
-.arr-fill-proxy { fill: var(--accent); }
-.arr-fill-direct { fill: var(--ok); }
-.arr-fill-dns { fill: var(--warn); }
-.arr-fill-block { fill: var(--bad); }
-.arr-fill-ctrl { fill: var(--hp-ctrl, var(--ink-3)); }
-
-.edge-stroke-proxy { stroke: var(--accent); }
-.edge-stroke-direct { stroke: var(--ok); }
-.edge-stroke-dns { stroke: var(--warn); }
-.edge-stroke-block { stroke: var(--bad); }
-.edge-stroke-ctrl { stroke: var(--hp-ctrl, var(--ink-3)); }
-
-.edge-path {
+/* ── UniFi 纤细连线与柔光脉冲 ── */
+.uf-track {
   fill: none;
+  stroke: color-mix(in srgb, var(--ink-3) 34%, var(--line));
+  stroke-width: 1.5;
   stroke-linecap: round;
-  transition: opacity 0.18s, stroke-width 0.18s;
+  transition: opacity 0.2s ease, stroke 0.2s ease;
 }
 
-.edge-flow {
+.uf-track.tone-proxy.active {
+  stroke: color-mix(in srgb, var(--accent) 52%, var(--line));
+}
+
+.uf-track.tone-direct.active {
+  stroke: color-mix(in srgb, var(--ok) 46%, var(--line));
+}
+
+.uf-track.tone-dns.active {
+  stroke: color-mix(in srgb, var(--warn) 44%, var(--line));
+}
+
+.uf-track.tone-block.active {
+  stroke: color-mix(in srgb, var(--bad) 36%, var(--line));
+}
+
+.uf-track.dim {
+  opacity: 0.16;
+}
+
+.uf-pulse {
   fill: none;
-  stroke: var(--hp-flow-beam, #ffffff);
+  stroke-width: 2.2;
   stroke-linecap: round;
-  stroke-dasharray: 5 11;
-  animation: hpFlow 1.05s linear infinite;
-  transition: opacity 0.18s;
+  stroke-dasharray: 14 86;
+  animation: ufGlide 2.2s linear infinite;
 }
 
-.edge-flow.rev {
-  animation: hpFlowRev 1.2s linear infinite;
-}
+.pulse-proxy { stroke: var(--accent); }
+.pulse-direct { stroke: var(--ok); }
+.pulse-dns { stroke: var(--warn); }
+.pulse-block { stroke: var(--bad); }
 
-.edge-flow.paused {
-  animation-play-state: paused;
-}
-
-@keyframes hpFlow {
-  from { stroke-dashoffset: 32; }
+@keyframes ufGlide {
+  from { stroke-dashoffset: 100; }
   to { stroke-dashoffset: 0; }
 }
 
-@keyframes hpFlowRev {
-  from { stroke-dashoffset: 0; }
-  to { stroke-dashoffset: 32; }
+.uf-port {
+  fill: var(--card-bg);
+  stroke: color-mix(in srgb, var(--ink-3) 45%, var(--line));
+  stroke-width: 1.4;
 }
 
-.edge-lbl-bg {
-  fill: var(--hp-edge-lbl-bg, var(--panel-solid));
-  stroke: var(--hp-edge-lbl-stroke, var(--line));
-  stroke-width: 1;
+.uf-port.port-proxy { stroke: var(--accent); }
+.uf-port.port-direct { stroke: var(--ok); }
+.uf-port.port-dns { stroke: var(--warn); }
+.uf-port.port-block { stroke: color-mix(in srgb, var(--bad) 65%, var(--line)); }
+
+/* ── UniFi 硬件/服务图标圆章节点 ── */
+.uf-node {
+  position: absolute;
+  transform: translate(-50%, -24px);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 164px;
+  cursor: pointer;
+  outline: none;
+  transition: opacity 0.18s ease;
 }
 
-.edge-lbl-txt {
-  font-size: var(--fs-2xs);
-  font-family: var(--mono);
-  fill: var(--hp-edge-lbl-ink, var(--ink-2));
-  text-anchor: middle;
-  dominant-baseline: central;
+.uf-node-lg {
+  transform: translate(-50%, -28px);
 }
 
-/* ── 底部双浮层（对齐 Rules.vue .mode-capsule 胶囊风格） ── */
+.uf-node.dim {
+  opacity: 0.25;
+}
+
+.uf-medallion {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--card-bg);
+  border: 1px solid var(--line-soft);
+  box-shadow:
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 8px 20px rgba(15, 23, 42, 0.04);
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s ease,
+    box-shadow 0.18s ease,
+    color 0.16s ease,
+    background 0.16s ease;
+}
+
+.uf-node-lg .uf-medallion {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  color: var(--ink);
+}
+
+.uf-node-core .uf-medallion {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line-soft));
+  background: linear-gradient(165deg, color-mix(in srgb, var(--accent) 7%, var(--card-bg)), var(--card-bg));
+}
+
+.uf-medallion.tone-proxy { color: var(--accent); }
+.uf-medallion.tone-direct { color: var(--ok); }
+.uf-medallion.tone-block { color: var(--ink-2); }
+
+.uf-medallion svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.uf-node-lg .uf-medallion svg {
+  width: 24px;
+  height: 24px;
+}
+
+.uf-node:hover .uf-medallion,
+.uf-node:focus-visible .uf-medallion {
+  transform: translateY(-2.5px);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  color: var(--accent);
+  box-shadow:
+    0 8px 24px rgba(15, 23, 42, 0.09),
+    0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.uf-node.selected .uf-medallion {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+    0 10px 26px var(--accent-wash);
+}
+
+.uf-node.lit-proxy .uf-medallion {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.uf-node.lit-direct .uf-medallion {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent);
+}
+
+.uf-node.lit-dns .uf-medallion {
+  border-color: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 20%, transparent);
+}
+
+.uf-node.lit-block .uf-medallion {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent);
+}
+
+/* 圆章右下角极简状态灯 */
+.uf-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--hp-canvas-bg, #ffffff);
+  background: var(--ink-3);
+}
+
+.uf-dot.ok {
+  background: var(--ok);
+}
+
+.uf-dot.warn {
+  background: var(--warn);
+}
+
+.uf-dot.bad {
+  background: var(--bad);
+}
+
+.uf-dot.idle {
+  background: color-mix(in srgb, var(--ink-3) 55%, var(--line));
+}
+
+/* 圆章下方两行极简文案 */
+.uf-caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+  max-width: 164px;
+}
+
+.uf-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  transition: color 0.15s ease;
+}
+
+.uf-node.selected .uf-title {
+  color: var(--accent);
+}
+
+.uf-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.uf-overflow-pill {
+  position: absolute;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
+  color: var(--ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.uf-overflow-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ── 底部悬浮胶囊栏 ── */
 .hp-legend {
   position: absolute;
-  left: 14px;
+  left: 16px;
   bottom: 14px;
   z-index: 20;
   background: var(--card-bg);
   border: 1px solid var(--line-soft);
   border-radius: 10px;
-  padding: 4px;
+  padding: 3px;
   display: flex;
   align-items: center;
   gap: 2px;
   box-shadow: var(--card-shadow);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .lg-btn {
@@ -1560,7 +1182,7 @@ watch(
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-2);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   line-height: 1;
   display: inline-flex;
   align-items: center;
@@ -1573,19 +1195,18 @@ watch(
 .lg-btn:hover {
   color: var(--ink);
   background: var(--subtle-fill);
-  border-color: transparent;
 }
 
 .lg-btn.on {
   color: var(--ink);
   background: var(--sunk);
-  border-color: var(--line);
+  border-color: var(--line-soft);
   font-weight: 600;
 }
 
 .lg-dot {
-  width: 7px;
-  height: 7px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -1604,13 +1225,13 @@ watch(
   background: var(--card-bg);
   border: 1px solid var(--line-soft);
   border-radius: 10px;
-  padding: 4px;
+  padding: 3px;
   display: flex;
   align-items: center;
   gap: 2px;
   box-shadow: var(--card-shadow);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .hp-ctrl-btn {
@@ -1636,7 +1257,6 @@ watch(
 .hp-ctrl-btn:hover {
   background: var(--subtle-fill);
   color: var(--ink);
-  border-color: transparent;
 }
 
 .hp-ctrl-toggle.on {
@@ -1670,7 +1290,7 @@ watch(
 .hp-zoom-lbl {
   font-size: var(--fs-xs);
   color: var(--ink-2);
-  padding: 0 6px;
+  padding: 0 5px;
   min-width: 38px;
   text-align: center;
 }

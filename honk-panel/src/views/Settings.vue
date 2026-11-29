@@ -1937,9 +1937,9 @@ function clearLogLines() {
 
 /* ---------- 面板与系统日志 (/sys/logs) ---------- */
 const LOG_SOURCE_OPTIONS = [
-  { id: 'live', label: '内核实时日志 (honk-core)' },
-  { id: 'honkd', label: '面板日志 (honkd)' },
-  { id: 'honk-core', label: '内核历史日志 (journald)' },
+  { id: 'live', label: '实时引擎' },
+  { id: 'honkd', label: '控制面' },
+  { id: 'honk-core', label: '历史记录' },
 ]
 const SYS_LOG_LINE_OPTIONS = [100, 200, 500]
 
@@ -3042,6 +3042,10 @@ function handleMetricsVisibilityChange() {
 }
 
 onMounted(() => {
+  try {
+    localStorage.removeItem('honk.compact')
+    document.documentElement.classList.remove('compact')
+  } catch {}
   loadAll()
   startMetricsPolling()
   if (typeof document !== 'undefined') {
@@ -3224,10 +3228,7 @@ onUnmounted(() => {
           :aria-label="drawerMeta.title"
         >
         <header class="st-drawer-head">
-          <div class="st-drawer-head-main">
-            <span v-if="drawerMeta.step" class="st-drawer-step mono">{{ drawerMeta.step }}</span>
-            <h2>{{ drawerMeta.title }}</h2>
-          </div>
+          <h2>{{ drawerMeta.title }}</h2>
           <button
             type="button"
             class="st-drawer-close"
@@ -4245,83 +4246,69 @@ onUnmounted(() => {
       </section>
     </div>
 
-    <!-- 抽屉：日志与诊断 -->
+    <!-- 抽屉：日志与诊断（精简原生分组 + 舒适日志工具栏） -->
     <div
       v-else-if="activeDrawer === 'diagnostics'"
       id="st-panel-diagnostics"
-      class="st-grid"
+      class="st-native-stack"
     >
-      <div class="st-col">
-        <!-- 系统与引擎日志 -->
-        <section class="st-card">
-          <div class="st-card-head">
-            <div>
-              <h2>系统与引擎日志</h2>
-              <p v-if="logSource === 'live'">
-                流式订阅 <code>/api/v1/logs</code> · 环形缓冲最多保留 {{ MAX_LOG_LINES }} 行
-              </p>
-              <p v-else-if="logSource === 'honkd'">
-                控制面与面板日志 <code>/sys/logs?source=honkd</code>
-              </p>
-              <p v-else>
-                Systemd journald 内核历史日志 <code>/sys/logs?source=honk-core</code>
-              </p>
-            </div>
-            <span
-              v-if="logSource === 'live'"
-              class="st-chip"
-              :class="logStatus === 'open' && !logPaused ? 'ok-chip' : logStatus === 'error' ? 'bad-chip' : logPaused || logStatus === 'reconnecting' ? 'warn' : ''"
-            >
-              {{ logStatusLabel }}
-            </span>
-            <span
-              v-else
-              class="st-chip mono"
-              :class="sysLogError ? 'bad-chip' : sysLogLoaded && !sysLogLoading ? 'ok-chip' : ''"
-            >
-              {{ sysLogLoading ? '读取中…' : sysLogError ? '读取失败' : sysLogLoaded ? `已加载 ${sysLogCount} 行` : '未加载' }}
-            </span>
-          </div>
+      <div class="st-native-section">
+        <div class="st-native-group-head">
+          <span class="st-native-group-title">日志检索</span>
+          <span
+            v-if="logSource === 'live'"
+            class="st-native-head-note"
+            :class="logStatus === 'open' && !logPaused ? 'ok-text' : logStatus === 'error' ? 'bad-text' : 'warn'"
+          >
+            {{ logStatusLabel }}
+          </span>
+          <span
+            v-else
+            class="st-native-head-note mono"
+            :class="sysLogError ? 'bad-text' : sysLogLoaded && !sysLogLoading ? 'ok-text' : ''"
+          >
+            {{ sysLogLoading ? '读取中…' : sysLogError ? '读取失败' : sysLogLoaded ? `${sysLogCount} 行` : '未加载' }}
+          </span>
+        </div>
 
-          <div class="log-source-bar">
-            <div class="st-drawer-subtabs st-drawer-subtabs-3" role="tablist" aria-label="日志来源">
-              <button
-                v-for="opt in LOG_SOURCE_OPTIONS"
-                :key="opt.id"
-                type="button"
-                role="tab"
-                class="st-drawer-subtab"
-                :aria-selected="logSource === opt.id"
-                :class="{ active: logSource === opt.id }"
-                @click="switchLogSource(opt.id)"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
-          </div>
+        <div class="st-drawer-subtabs st-drawer-subtabs-3" role="tablist" aria-label="日志来源">
+          <button
+            v-for="opt in LOG_SOURCE_OPTIONS"
+            :key="opt.id"
+            type="button"
+            role="tab"
+            class="st-drawer-subtab"
+            :aria-selected="logSource === opt.id"
+            :class="{ active: logSource === opt.id }"
+            @click="switchLogSource(opt.id)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
 
+        <div class="st-native-group st-log-group">
           <template v-if="logSource === 'live'">
-            <div class="log-toolbar">
-              <div class="st-inline">
+            <div class="st-native-row st-log-bar">
+              <div class="st-native-row-right">
                 <button
                   type="button"
-                  class="st-btn"
+                  class="st-native-btn"
                   :class="!logConnected ? 'primary' : ''"
                   @click="toggleLogStream"
                 >
-                  {{ !logConnected ? '连接日志流' : (logPaused ? '恢复输出' : '暂停输出') }}
+                  {{ !logConnected ? '连接' : (logPaused ? '继续' : '暂停') }}
                 </button>
                 <button
                   v-if="logConnected"
                   type="button"
-                  class="st-btn danger"
+                  class="st-native-btn danger"
                   @click="stopLogStream"
                 >
                   断开
                 </button>
                 <button
                   type="button"
-                  class="st-btn"
+                  class="st-native-btn"
                   :disabled="!logLines.length"
                   @click="clearLogLines"
                 >
@@ -4329,9 +4316,9 @@ onUnmounted(() => {
                 </button>
               </div>
 
-              <div class="log-filter-wrap">
-                <span class="log-count mono">{{ filteredLogLines.length }}/{{ logLines.length }}</span>
-                <select v-model="logLevelFilter" class="st-native-select log-level-select" aria-label="日志级别过滤">
+              <div class="st-native-row-right">
+                <span class="st-native-meta mono">{{ filteredLogLines.length }}/{{ logLines.length }}</span>
+                <select v-model="logLevelFilter" class="st-native-select st-log-select" aria-label="日志级别过滤">
                   <option value="all">全部级别</option>
                   <option value="debug">Debug</option>
                   <option value="info">Info</option>
@@ -4341,9 +4328,9 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-if="logError" class="log-error">{{ logError }}</div>
+            <div v-if="logError" class="st-native-feedback bad-text">{{ logError }}</div>
 
-            <div class="log-console mono">
+            <div class="log-console st-log-console mono">
               <template v-if="filteredLogLines.length">
                 <div v-for="line in filteredLogLines" :key="line.seq" class="log-line">
                   <span class="log-ts">{{ line.time }}</span>
@@ -4353,26 +4340,25 @@ onUnmounted(() => {
                 </div>
               </template>
               <div v-else class="log-empty">
-                {{ logConnected ? '已连接，等待引擎日志输出…' : '点击「连接日志流」实时查看 honk 引擎日志' }}
+                {{ logConnected ? '已连接，等待引擎日志输出…' : '点击「连接」实时查看引擎日志' }}
               </div>
             </div>
           </template>
 
           <template v-else>
-            <div class="log-toolbar">
-              <div class="st-inline">
+            <div class="st-native-row st-log-bar">
+              <div class="st-native-row-right">
                 <button
                   type="button"
-                  class="st-btn primary"
+                  class="st-native-btn primary"
                   :disabled="sysLogLoading"
                   @click="fetchSystemLogs()"
                 >
-                  <svg viewBox="0 0 24 24" :class="{ spin: sysLogLoading }"><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 5v6h-6" /></svg>
-                  {{ sysLogLoading ? '读取中…' : '刷新日志' }}
+                  {{ sysLogLoading ? '读取中…' : '刷新' }}
                 </button>
                 <button
                   type="button"
-                  class="st-btn"
+                  class="st-native-btn"
                   :disabled="!sysLogLines.length"
                   @click="copySystemLogs"
                 >
@@ -4380,7 +4366,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="st-btn"
+                  class="st-native-btn"
                   :disabled="!sysLogLines.length"
                   @click="downloadSystemLogs"
                 >
@@ -4388,11 +4374,10 @@ onUnmounted(() => {
                 </button>
               </div>
 
-              <div class="log-filter-wrap">
-                <span class="log-count mono">{{ sysLogCount }} 行</span>
+              <div class="st-native-row-right">
                 <select
                   v-model.number="sysLogLineLimit"
-                  class="log-level-select"
+                  class="st-native-select st-log-select"
                   aria-label="日志行数"
                   :disabled="sysLogLoading"
                   @change="fetchSystemLogs()"
@@ -4404,14 +4389,9 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-if="sysLogFile" class="log-file-bar">
-              <span>日志文件</span>
-              <code class="mono">{{ sysLogFile }}</code>
-            </div>
+            <div v-if="sysLogError" class="st-native-feedback bad-text">{{ sysLogError }}</div>
 
-            <div v-if="sysLogError" class="log-error">{{ sysLogError }}</div>
-
-            <div class="log-console mono">
+            <div class="log-console st-log-console mono">
               <template v-if="sysLogLines.length">
                 <div
                   v-for="(line, idx) in sysLogLines"
@@ -4428,42 +4408,14 @@ onUnmounted(() => {
                   sysLogLoading
                     ? '正在读取系统日志…'
                     : sysLogError
-                      ? '未能获取日志，请点击「刷新日志」重试'
-                      : (logSource === 'honkd' ? '暂无面板日志输出' : '暂无内核历史日志输出')
+                      ? '未能获取日志，请点击「刷新」重试'
+                      : (logSource === 'honkd' ? '暂无控制面日志输出' : '暂无历史日志输出')
                 }}
               </div>
             </div>
           </template>
-        </section>
+        </div>
       </div>
-
-      <aside class="st-col side">
-        <!-- 后端能力矩阵 (Capabilities) -->
-        <section class="st-card">
-          <div class="st-card-head">
-            <div>
-              <h2>后端能力矩阵</h2>
-              <p>基于 <code>/api/v1/capabilities</code> 实时检测引擎特性</p>
-            </div>
-            <span class="st-chip mono" :class="data.capabilities ? 'ok-chip' : ''">
-              {{ data.capabilities ? `${capabilitySupportedCount}/${capabilityBadges.length} 已支持` : '未提供' }}
-            </span>
-          </div>
-
-          <div class="cap-grid side-cap-grid">
-            <div
-              v-for="cap in capabilityBadges"
-              :key="cap.key"
-              class="cap-badge"
-              :class="'cap-' + cap.status"
-            >
-              <i class="cap-dot"></i>
-              <span class="cap-name">{{ cap.label }}</span>
-              <span class="cap-state">{{ cap.text }}</span>
-            </div>
-          </div>
-        </section>
-      </aside>
     </div>
 
     <!-- 抽屉：维护与备份（统一原生分组风格） -->
@@ -4709,23 +4661,6 @@ onUnmounted(() => {
                   @click="setTheme('light')"
                 >白天</button>
               </div>
-            </div>
-          </div>
-
-          <div class="st-native-row">
-            <div class="st-native-row-left">
-              <span class="st-native-label">紧凑视图</span>
-              <span class="st-native-meta">减小列表行高与卡片留白</span>
-            </div>
-            <div class="st-native-row-right">
-              <input
-                v-model="compactView"
-                type="checkbox"
-                class="drawer-switch"
-                role="switch"
-                aria-label="紧凑视图"
-                @change="toggleCompact"
-              />
             </div>
           </div>
         </div>
@@ -8339,6 +8274,32 @@ html[data-theme="light"] .st-native-btn.primary:hover:not(:disabled) {
   background: var(--input-bg);
   border: 1px solid var(--line);
   border-radius: 7px;
+}
+
+.st-log-group {
+  margin-top: 2px;
+}
+
+.st-log-bar {
+  padding: 7px 10px;
+  min-height: 40px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-log-select {
+  height: 26px;
+  min-width: 92px;
+  padding: 0 24px 0 8px;
+  font-size: 12px;
+}
+
+.st-log-console {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  max-height: calc(100dvh - 280px);
+  min-height: 220px;
 }
 
 .st-native-unit {

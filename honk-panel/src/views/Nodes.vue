@@ -1389,18 +1389,12 @@ onBeforeUnmount(() => {
             <div class="hostrow">
               <NodeFlag :code="metaOf(node)?.flag" />
               <span class="host">{{ formatNodeDisplayName(node.name) }}</span>
-              <span class="host-pct">· {{ nodeTrafficInfo(node).pct }}%</span>
               <span v-if="node.id === activeId" class="active-pill">主用</span>
             </div>
             <div class="locrow">
-              <span class="loc">{{ metaOf(node)?.region || '—' }}</span>
-              <span class="loc-dot">·</span>
-              <span class="nname">{{ metaOf(node)?.kind || '节点' }}</span>
+              <span class="loc">{{ metaOf(node)?.region || '未知地区' }}</span>
               <span class="loc-dot">·</span>
               <span class="nname">{{ sourceBadgeOf(node) }}</span>
-            </div>
-            <div class="note">
-              {{ sourceNoteOf(node) }}
             </div>
           </div>
 
@@ -2439,7 +2433,7 @@ onBeforeUnmount(() => {
 /* ---------- 节点行 ---------- */
 .nrow {
   position: relative;
-  height: 82px;
+  height: 68px;
   border: 1px solid var(--line-soft);
   border-radius: 10px;
   background: rgba(20, 24, 28, 0.55);
