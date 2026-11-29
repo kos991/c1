@@ -230,7 +230,20 @@ const topoRef = ref(null)
 const flowAnimEnabled = ref(true)
 const isFullscreen = ref(false)
 const cssFullscreenFallback = ref(false)
-const activeDrawer = ref('') // '' | 'host' | 'general' | 'dns' | 'subscription' | 'diagnostics' | 'console' | 'upgrade' | 'trace'
+const settingsViewMode = ref(route.query?.view === 'topo' || route.query?.client ? 'topology' : 'settings')
+const activeDrawer = ref(settingsViewMode.value === 'settings' ? 'basic' : '') // '' | 'basic' | 'host' | 'general' | 'dns' | 'subscription' | 'diagnostics' | 'console' | 'upgrade' | 'netbird' | 'trace'
+
+function switchSettingsViewMode(mode) {
+  settingsViewMode.value = mode
+  if (mode === 'settings') {
+    if (!activeDrawer.value || activeDrawer.value === 'trace') {
+      activeDrawer.value = 'basic'
+    }
+  } else {
+    activeDrawer.value = ''
+    nextTick(() => topoRef.value?.fitView?.())
+  }
+}
 const generalSubTab = ref('runtime') // 'runtime' | 'upgrade'
 const tracedClientIp = ref('')
 const reverseEgress = ref('')
@@ -2734,9 +2747,7 @@ watch(
   (t) => {
     if (!t) return
     const key = String(t)
-    if (debugMode.value || !DEBUG_ONLY_DRAWERS.has(key)) {
-      openDrawer(key)
-    }
+    openDrawer(key)
   },
   { immediate: true }
 )
@@ -2745,6 +2756,7 @@ watch(
   () => route.query?.client,
   (ip) => {
     if (!ip) return
+    settingsViewMode.value = 'topology'
     handleTraceClient(String(ip))
   },
   { immediate: true }
@@ -2755,34 +2767,14 @@ function closeDrawer() {
     tracedClientIp.value = ''
     reverseEgress.value = ''
   }
-  activeDrawer.value = ''
+  if (settingsViewMode.value === 'topology') {
+    activeDrawer.value = ''
+  }
 }
 
 function handleTopologyNavigate(tabId) {
   if (!tabId) return
-  if (debugMode.value) {
-    openDrawer(tabId)
-    return
-  }
-  if (tabId === 'upgrade') {
-    openDrawer('upgrade')
-    return
-  }
-  if (tabId === 'subscription') {
-    router.push({ path: '/nodes', query: { sub: '1' } })
-    return
-  }
-  if (tabId === 'host') {
-    openDrawer('upgrade')
-    return
-  }
-  if (tabId === 'general') {
-    openDrawer('upgrade')
-    return
-  }
-  if (tabId === 'dns') {
-    openDrawer('upgrade')
-  }
+  openDrawer(tabId)
 }
 
 function handleTraceClient(ip) {
@@ -2867,18 +2859,10 @@ async function toggleFullscreen() {
 }
 
 function openHostKernelUpgrade() {
-  if (!debugMode.value) {
-    notify('宿主机 Linux 内核升级属于底层调优，连点左上角「系统设置」5 次进入调试模式后可操作', 'warn')
-    return
-  }
   openDrawer('host', { openKernel: true })
 }
 
 function openDnsDrawerFromUpgrade() {
-  if (!debugMode.value) {
-    notify('DNS 引擎高级配置属于底层调优，连点左上角「系统设置」5 次进入调试模式后可操作', 'warn')
-    return
-  }
   openDrawer('dns')
 }
 
@@ -3164,7 +3148,7 @@ onUnmounted(() => {
   <div
     ref="appEl"
     class="content st-page st-topo-page hp-app"
-    :class="{ 'is-css-fullscreen': cssFullscreenFallback, 'has-debug-bar': debugMode }"
+    :class="{ 'is-css-fullscreen': cssFullscreenFallback, 'is-settings-mode': settingsViewMode === 'settings' }"
   >
     <!-- UniFi 风格单行紧凑顶栏 -->
     <header class="page-head st-page-head">
@@ -3189,52 +3173,30 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div class="st-mode-capsule" role="tablist" aria-label="设置视图模式">
+        <button
+          type="button"
+          class="st-mode-item"
+          :class="{ active: settingsViewMode === 'settings' }"
+          @click="switchSettingsViewMode('settings')"
+        >系统配置</button>
+        <button
+          type="button"
+          class="st-mode-item"
+          :class="{ active: settingsViewMode === 'topology' }"
+          @click="switchSettingsViewMode('topology')"
+        >流量拓扑</button>
+      </div>
+
       <div class="page-actions st-page-actions">
         <button
           v-if="sysNetworkPending"
           type="button"
           class="st-btn st-head-btn warn-btn mono"
           title="点击查看网络变更确认倒计时"
-          @click="openDrawer(debugMode ? 'console' : 'basic')"
+          @click="switchSettingsViewMode('settings'); openDrawer('basic')"
         >
           <span>待确认网络变更 · {{ sysNetworkRemainingSec }}s</span>
-        </button>
-        <button
-          type="button"
-          class="st-btn st-head-btn"
-          :class="{ 'debug-badge': debugMode }"
-          :title="debugMode ? '切换回标准视图' : '展开宿主机调优、内核、DNS 引擎等高级配置'"
-          @click="debugMode ? exitDebugMode() : (debugMode = true)"
-        >
-          {{ debugMode ? '专家配置 · 开' : '专家配置' }}
-        </button>
-        <button
-          type="button"
-          class="st-btn st-head-btn"
-          :class="{ primary: activeDrawer === 'basic' }"
-          title="网关服务启停、热重载、控制台名称与登录会话"
-          @click="openDrawer('basic')"
-        >
-          <span>常规设置</span>
-        </button>
-        <button
-          type="button"
-          class="st-btn st-head-btn"
-          :class="{ primary: activeDrawer === 'netbird' }"
-          title="配置自建 NetBird 异地组网与远程借道 VLESS 出海"
-          @click="openDrawer('netbird')"
-        >
-          <span>NetBird 组网</span>
-        </button>
-        <button
-          type="button"
-          class="st-btn st-head-btn"
-          :class="{ primary: activeDrawer === 'upgrade' || upgradeSummary.totalUpdates > 0 }"
-          title="查看并升级 honk-core、GeoData 与 mosdns 规则库"
-          @click="openDrawer('upgrade')"
-        >
-          <span>组件升级</span>
-          <span v-if="upgradeSummary.totalUpdates > 0" class="st-ops-badge warn mono">{{ upgradeSummary.totalUpdates }}</span>
         </button>
         <button
           type="button"
@@ -3245,101 +3207,23 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- 隐藏调试工具栏（连续点击标题 5 次或 ?debug=1 解锁） -->
-    <nav v-if="debugMode" class="st-debug-bar" aria-label="高级运维调试工具栏">
-      <div class="st-debug-tag mono">DEBUG</div>
-      <div class="st-debug-list">
-        <button
-          type="button"
-          :class="{ on: activeDrawer === 'host' }"
-          @click="openDrawer('host')"
-        >
-          <span class="step">01</span>
-          <span>宿主机调优</span>
-          <span v-if="hostKernelHasUpdate || kernelJob?.running" class="hp-mini-dot" title="宿主机内核可更新"></span>
-        </button>
-        <button
-          type="button"
-          :class="{ on: activeDrawer === 'general' }"
-          @click="openDrawer('general')"
-        >
-          <span class="step">02</span>
-          <span>数据面内核</span>
-          <span
-            v-if="upgradeSummary.coreHasUpdate || upgradeSummary.geoHasUpdate || changedCount > 0"
-            class="hp-mini-dot"
-            title="核心或规则库有可更新项"
-          ></span>
-        </button>
-        <button
-          type="button"
-          :class="{ on: activeDrawer === 'dns' }"
-          @click="openDrawer('dns')"
-        >
-          <span class="step">03</span>
-          <span>DNS 引擎</span>
-          <span v-if="upgradeSummary.dnsNodeNeedsAttention" class="hp-mini-dot" title="mosdns CN IP 规则库待更新"></span>
-        </button>
-        <button
-          type="button"
-          :class="{ on: activeDrawer === 'subscription' }"
-          @click="openDrawer('subscription')"
-        >
-          <span class="step">04</span>
-          <span>代理出站 &amp; 订阅</span>
-        </button>
-        <button
-          type="button"
-          :class="{ on: activeDrawer === 'upgrade' }"
-          @click="openDrawer('upgrade')"
-        >
-          <span>升级中心</span>
-          <span v-if="upgradeSummary.totalUpdates > 0" class="st-ops-badge warn mono">{{ upgradeSummary.totalUpdates }}</span>
-        </button>
-        <button
-          type="button"
-          :class="{ on: activeDrawer === 'diagnostics' }"
-          @click="openDrawer('diagnostics')"
-        >
-          <span>日志与诊断</span>
-          <span v-if="logConnected && !logPaused" class="hp-live-dot" title="实时日志流连接中"></span>
-        </button>
-        <button
-          type="button"
-          :class="{ on: activeDrawer === 'console' }"
-          @click="openDrawer('console')"
-        >
-          <span>维护与控制台</span>
-        </button>
-      </div>
-      <button type="button" class="st-debug-exit" @click="exitDebugMode">退出调试模式</button>
-    </nav>
-
-    <!-- 卡片化交互流量拓扑主舞台（内嵌浮动操作提示与右侧滑出抽屉） -->
-    <div class="st-canvas-wrap">
-      <!-- 左上角宿主机实时状态胶囊 -->
+    <!-- 卡片化交互流量拓扑主舞台 / UniFi 双栏设置舞台 -->
+    <div class="st-canvas-wrap" :class="{ 'unifi-settings-stage': settingsViewMode === 'settings' }">
+      <!-- 左上角宿主机实时状态胶囊（仅拓扑模式显示） -->
       <button
-        v-if="debugMode"
+        v-if="settingsViewMode === 'topology'"
         type="button"
         class="st-host-hud mono"
         :class="{ active: activeDrawer === 'host' }"
-        :title="`CPU ${cpuPctText} (${cpuSubText}) · ${memSubText} · 点击进入 01 宿主机调优`"
+        :title="`CPU ${cpuPctText} (${cpuSubText}) · ${memSubText} · 点击进入宿主机调优`"
         @click="openDrawer('host')"
       >
         <i class="dot" :class="{ warn: isSuspended }"></i>
         <span>HOST · CPU <strong>{{ cpuPctText }}</strong> · <strong>{{ hostMemChipText }}</strong></span>
       </button>
-      <div
-        v-else
-        class="st-host-hud is-readonly mono"
-        :title="`CPU ${cpuPctText} (${cpuSubText}) · ${memSubText}`"
-      >
-        <i class="dot" :class="{ warn: isSuspended }"></i>
-        <span>HOST · CPU <strong>{{ cpuPctText }}</strong> · <strong>{{ hostMemChipText }}</strong></span>
-      </div>
 
-      <!-- 右上角轻量画布控制（抽屉展开时自动退避） -->
-      <div v-show="!activeDrawer" class="st-canvas-actions">
+      <!-- 右上角轻量画布控制（仅拓扑模式且抽屉收起时显示） -->
+      <div v-if="settingsViewMode === 'topology'" v-show="!activeDrawer" class="st-canvas-actions">
         <button
           type="button"
           class="st-hud-btn"
@@ -3360,6 +3244,7 @@ onUnmounted(() => {
       <div v-if="msg" class="hp-toast show" :class="msgKind" role="status">{{ msg }}</div>
 
       <TrafficFlowTopology
+        v-if="settingsViewMode === 'topology'"
         ref="topoRef"
         :runtime-info="runtimeInfo"
         :tune-data="sysTune"
@@ -3393,17 +3278,62 @@ onUnmounted(() => {
         @canvas-blank-click="handleCanvasBlankClick"
       />
 
-      <!-- 右侧悬浮圆角滑出配置 / 升级 / 追踪抽屉 -->
+      <!-- UniFi 风格左侧分类导航（仅系统配置模式显示） -->
+      <nav v-if="settingsViewMode === 'settings'" class="unifi-settings-nav" aria-label="系统设置分类">
+        <div class="unifi-nav-group">
+          <div class="unifi-nav-title">基础设置</div>
+          <button type="button" :class="{ on: activeDrawer === 'basic' }" @click="openDrawer('basic')">
+            <span>常规与网络</span>
+          </button>
+          <button type="button" :class="{ on: activeDrawer === 'netbird' }" @click="openDrawer('netbird')">
+            <span>NetBird 组网</span>
+          </button>
+          <button type="button" :class="{ on: activeDrawer === 'upgrade' }" @click="openDrawer('upgrade')">
+            <span>组件升级</span>
+            <span v-if="upgradeSummary.totalUpdates > 0" class="st-ops-badge warn mono">{{ upgradeSummary.totalUpdates }}</span>
+          </button>
+        </div>
+
+        <div class="unifi-nav-group">
+          <div class="unifi-nav-title">高级运维</div>
+          <button type="button" :class="{ on: activeDrawer === 'host' }" @click="openDrawer('host')">
+            <span>宿主机调优</span>
+            <span v-if="hostKernelHasUpdate || kernelJob?.running" class="hp-mini-dot"></span>
+          </button>
+          <button type="button" :class="{ on: activeDrawer === 'general' }" @click="openDrawer('general')">
+            <span>数据面内核</span>
+            <span v-if="upgradeSummary.coreHasUpdate || upgradeSummary.geoHasUpdate || changedCount > 0" class="hp-mini-dot"></span>
+          </button>
+          <button type="button" :class="{ on: activeDrawer === 'dns' }" @click="openDrawer('dns')">
+            <span>DNS 引擎</span>
+            <span v-if="upgradeSummary.dnsNodeNeedsAttention" class="hp-mini-dot"></span>
+          </button>
+          <button type="button" :class="{ on: activeDrawer === 'subscription' }" @click="openDrawer('subscription')">
+            <span>出站与订阅</span>
+          </button>
+          <button type="button" :class="{ on: activeDrawer === 'diagnostics' }" @click="openDrawer('diagnostics')">
+            <span>日志与诊断</span>
+            <span v-if="logConnected && !logPaused" class="hp-live-dot"></span>
+          </button>
+          <button type="button" :class="{ on: activeDrawer === 'console' }" @click="openDrawer('console')">
+            <span>备份与维护</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- 右侧配置面板（拓扑模式下为悬浮抽屉，系统配置模式下为宽敞主面板） -->
       <transition name="hp-drawer-slide">
         <aside
-          v-if="activeDrawer"
+          v-if="activeDrawer || settingsViewMode === 'settings'"
           class="st-drawer hp-drawer"
+          :class="{ 'is-unifi-inline': settingsViewMode === 'settings' }"
           role="complementary"
           :aria-label="drawerMeta.title"
         >
         <header class="st-drawer-head">
           <h2>{{ drawerMeta.title }}</h2>
           <button
+            v-if="settingsViewMode === 'topology'"
             type="button"
             class="st-drawer-close"
             title="关闭抽屉 (Esc)"
@@ -3419,7 +3349,7 @@ onUnmounted(() => {
         <div class="st-drawer-body">
     <!-- 抽屉 02：数据面内核（运行参数 + 组件升级子页签） -->
     <div
-      v-if="debugMode && activeDrawer === 'general'"
+      v-if="activeDrawer === 'general'"
       id="st-panel-general"
       class="st-native-stack"
     >
@@ -3600,7 +3530,7 @@ onUnmounted(() => {
 
     <!-- 抽屉 03：DNS 引擎 -->
     <div
-      v-else-if="debugMode && activeDrawer === 'dns'"
+      v-else-if="activeDrawer === 'dns'"
       id="st-panel-dns"
       class="st-col st-single-stack st-dns-panel"
     >
@@ -3620,7 +3550,7 @@ onUnmounted(() => {
 
     <!-- 抽屉 04：代理出站 -->
     <div
-      v-else-if="debugMode && activeDrawer === 'subscription'"
+      v-else-if="activeDrawer === 'subscription'"
       id="st-panel-subscription"
       class="st-grid"
     >
@@ -3934,7 +3864,7 @@ onUnmounted(() => {
 
     <!-- 抽屉 01：宿主机与调优 -->
     <div
-      v-else-if="debugMode && activeDrawer === 'host'"
+      v-else-if="activeDrawer === 'host'"
       id="st-panel-host"
       class="st-native-stack"
     >
@@ -4383,7 +4313,7 @@ onUnmounted(() => {
 
     <!-- 抽屉：日志与诊断 -->
     <div
-      v-else-if="debugMode && activeDrawer === 'diagnostics'"
+      v-else-if="activeDrawer === 'diagnostics'"
       id="st-panel-diagnostics"
       class="st-grid"
     >
@@ -4604,7 +4534,7 @@ onUnmounted(() => {
 
     <!-- 抽屉：维护与控制台（网络地址 + 系统维护 + 界面偏好 + 账号会话） -->
     <div
-      v-else-if="debugMode && activeDrawer === 'console'"
+      v-else-if="activeDrawer === 'console'"
       id="st-panel-console"
       class="st-console-grid"
     >
@@ -5017,7 +4947,7 @@ onUnmounted(() => {
 
     <!-- 底部未保存浮动栏（仅调试模式内核配置修改时展示） -->
     <transition name="bar">
-      <div v-if="debugMode && changedCount" class="st-savebar">
+      <div v-if="changedCount" class="st-savebar">
         <span class="st-savebar-txt"><i class="chg"></i>{{ changedCount }} 项运行参数已修改，尚未保存</span>
         <div class="st-inline">
           <button class="st-btn" :disabled="saving" @click="resetForm">还原修改</button>
@@ -8053,6 +7983,161 @@ html[data-theme="light"] .st-head-btn {
 .st-drawer-body::-webkit-scrollbar-thumb {
   background: var(--line);
   border-radius: 99px;
+}
+
+/* ── UniFi 风格系统配置模式（左栏导航 + 右栏宽敞表单） ── */
+.st-mode-capsule {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--sunk);
+  border: 1px solid var(--line-soft);
+  gap: 2px;
+  pointer-events: auto;
+}
+
+.st-mode-item {
+  height: 26px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.st-mode-item.active {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.is-settings-mode .st-page-head {
+  position: relative;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line-soft);
+  pointer-events: auto;
+}
+
+.unifi-settings-stage {
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--ground);
+}
+
+.unifi-settings-nav {
+  width: 216px;
+  flex: 0 0 216px;
+  padding: 16px 12px;
+  border-right: 1px solid var(--line-soft);
+  background: var(--surface);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.unifi-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.unifi-nav-title {
+  padding: 0 10px 4px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  text-transform: uppercase;
+}
+
+.unifi-settings-nav button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.unifi-settings-nav button:hover {
+  background: var(--subtle-fill);
+  color: var(--ink);
+}
+
+.unifi-settings-nav button.on {
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.st-drawer.hp-drawer.is-unifi-inline {
+  position: static;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  max-width: 840px;
+  flex: 1 1 auto;
+  margin: 0 auto;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.st-drawer.hp-drawer.is-unifi-inline .st-drawer-head {
+  background: transparent;
+  padding: 18px 24px 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.st-drawer.hp-drawer.is-unifi-inline .st-drawer-body {
+  padding: 16px 24px 64px;
+  background: transparent;
+}
+
+@media (max-width: 860px) {
+  .unifi-settings-stage {
+    flex-direction: column;
+  }
+  .unifi-settings-nav {
+    width: 100%;
+    flex: 0 0 auto;
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--line-soft);
+    padding: 8px 12px;
+    gap: 12px;
+  }
+  .unifi-nav-group {
+    flex-direction: row;
+    align-items: center;
+  }
+  .unifi-nav-title {
+    display: none;
+  }
+  .unifi-settings-nav button {
+    width: auto;
+    white-space: nowrap;
+  }
 }
 
 /* 抽屉内部自适应单列流 */
