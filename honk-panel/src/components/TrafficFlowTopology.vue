@@ -42,6 +42,7 @@ const props = defineProps({
   geoUpdated: { type: String, default: '' },
   isSuspended: { type: Boolean, default: false },
   mistgateConfigured: { type: Boolean, default: false },
+  isFullscreen: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -51,6 +52,8 @@ const emit = defineEmits([
   'reverse-egress',
   'clear-focus',
   'canvas-blank-click',
+  'toggle-flow',
+  'toggle-fullscreen',
 ])
 
 const data = useDataStore()
@@ -707,9 +710,9 @@ watch(
   >
     <div class="hp-stage" :style="stageStyle">
       <!-- 区域标题 -->
-      <div class="zone-title" :style="{ left: `${POS.clientsX}px`, top: '14px' }">LAN 在线终端（点击单机追踪）</div>
-      <div class="zone-title" :style="{ left: `${POS.host.x}px`, top: '14px' }">网关处理管线（点击配置 / 升级）</div>
-      <div class="zone-title" :style="{ left: `${POS.proxy.x}px`, top: '14px' }">出站分流（点击反查）</div>
+      <div class="zone-title" :style="{ left: `${POS.clientsX}px`, top: '14px' }">LAN 终端</div>
+      <div class="zone-title" :style="{ left: `${POS.host.x}px`, top: '14px' }">网关处理管线</div>
+      <div class="zone-title" :style="{ left: `${POS.proxy.x}px`, top: '14px' }">出站分流</div>
 
       <!-- SVG 连线与流动光束层 -->
       <svg class="hp-svg" viewBox="0 0 1200 540" aria-hidden="true">
@@ -872,14 +875,14 @@ watch(
           @keydown.enter.prevent="emit('navigate', 'host')"
         >
           <div class="nd-hd">
-            <span class="nd-name">01 宿主机协议栈</span>
+            <span class="nd-name"><span class="nd-step mono">01</span><span>宿主机协议栈</span></span>
             <span class="nd-tag mono" :class="hostTag.cls">{{ hostTag.text }}</span>
           </div>
           <div class="nd-sub mono" :title="hostTuneLine">{{ hostTuneLine }}</div>
           <div class="nd-sub mono" :title="hostKernelText">{{ hostKernelLine }}</div>
           <div class="nd-foot">
             <span class="nd-val mono">{{ hostFootVal }}</span>
-            <span class="nd-hint">调优 / 升级 →</span>
+            <span class="nd-hint">调优 / 内核 <span class="nd-arr">→</span></span>
           </div>
         </div>
 
@@ -899,7 +902,7 @@ watch(
           @keydown.enter.prevent="emit('navigate', 'general')"
         >
           <div class="nd-hd">
-            <span class="nd-name">02 honk-core</span>
+            <span class="nd-name"><span class="nd-step mono">02</span><span>honk-core</span></span>
             <span class="nd-tag mono" :class="coreTag.cls">{{ coreTag.text }}</span>
           </div>
           <div class="nd-sub mono" :title="coreLine1">{{ coreLine1 }}</div>
@@ -907,7 +910,7 @@ watch(
           <div class="nd-sub mono" :title="coreLine3">{{ coreLine3 }}</div>
           <div class="nd-foot">
             <span class="nd-val mono">{{ coreFootVal }}</span>
-            <span class="nd-hint">内核 / 升级 →</span>
+            <span class="nd-hint">参数 / 升级 <span class="nd-arr">→</span></span>
           </div>
         </div>
 
@@ -931,14 +934,14 @@ watch(
           @keydown.enter.prevent="emit('navigate', 'dns')"
         >
           <div class="nd-hd">
-            <span class="nd-name">03 mosdns</span>
+            <span class="nd-name"><span class="nd-step mono">03</span><span>mosdns</span></span>
             <span class="nd-tag mono" :class="dnsTag.cls">{{ dnsTag.text }}</span>
           </div>
           <div class="nd-sub mono" :title="dnsLine1">{{ dnsLine1 }}</div>
           <div class="nd-sub mono" :title="dnsLine2">{{ dnsLine2 }}</div>
           <div class="nd-foot">
             <span class="nd-val mono">{{ dnsFootVal }}</span>
-            <span class="nd-hint">规则库 / 预热 →</span>
+            <span class="nd-hint">规则库 / 预热 <span class="nd-arr">→</span></span>
           </div>
         </div>
 
@@ -962,7 +965,7 @@ watch(
           @keydown.enter.prevent="emit('navigate', 'subscription')"
         >
           <div class="nd-hd">
-            <span class="nd-name">04 Proxy 代理出站</span>
+            <span class="nd-name"><span class="nd-step mono">04</span><span>Proxy 代理出站</span></span>
             <span class="nd-tag tag-proxy mono">Proxy</span>
           </div>
           <div class="nd-sub mono" :title="activeNodeName">
@@ -970,7 +973,7 @@ watch(
           </div>
           <div class="nd-foot">
             <span class="nd-val mono">{{ proxyFootVal }}</span>
-            <span class="nd-hint">节点 / 订阅 →</span>
+            <span class="nd-hint">节点 / 订阅 <span class="nd-arr">→</span></span>
           </div>
         </div>
 
@@ -1071,12 +1074,30 @@ watch(
       </button>
     </div>
 
-    <!-- 右下角紧凑缩放控件 -->
-    <div class="hp-controls" role="group" aria-label="拓扑视图缩放">
+    <!-- 底部居中一体化 UniFi 画布控制栏 -->
+    <div class="hp-controls" role="group" aria-label="拓扑视图控制">
       <button type="button" class="hp-ctrl-btn" title="缩小" @click.stop="zoomBy(-0.1)">−</button>
       <span class="hp-zoom-lbl mono">{{ zoomPct }}</span>
       <button type="button" class="hp-ctrl-btn" title="放大" @click.stop="zoomBy(0.1)">+</button>
       <button type="button" class="hp-ctrl-btn" title="适应画布" @click.stop="fitView()">适应</button>
+      <span class="hp-ctrl-sep" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="hp-ctrl-btn hp-ctrl-toggle"
+        :class="{ on: flowEnabled }"
+        title="切换流向光束动画"
+        @click.stop="emit('toggle-flow')"
+      >
+        <i class="hp-ctrl-dot" :class="{ on: flowEnabled }"></i>
+        <span>动效</span>
+      </button>
+      <button
+        type="button"
+        class="hp-ctrl-btn hp-ctrl-toggle"
+        :class="{ on: isFullscreen }"
+        :title="isFullscreen ? '退出全屏' : '全屏查看拓扑'"
+        @click.stop="emit('toggle-fullscreen')"
+      >{{ isFullscreen ? '退出全屏' : '全屏' }}</button>
     </div>
   </div>
 </template>
@@ -1144,7 +1165,7 @@ watch(
   white-space: nowrap;
 }
 
-/* ── 拓扑节点卡片（统一 12px 圆角、var(--card-bg) 表面、柔和阴影） ── */
+/* ── 拓扑节点卡片（UniFi 风格圆角、清晰层次、细腻悬停微交互） ── */
 .hp-node {
   position: absolute;
   pointer-events: auto;
@@ -1152,25 +1173,32 @@ watch(
   background: var(--card-bg);
   border: 1px solid var(--line-soft);
   border-radius: 12px;
-  padding: 9px 11px;
+  padding: 10px 12px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  transition: border-color 0.15s, box-shadow 0.15s, opacity 0.18s, background 0.15s;
-  box-shadow: var(--hp-node-shadow, 0 2px 8px rgba(15, 23, 42, 0.05));
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.15s ease,
+    box-shadow 0.16s ease,
+    opacity 0.18s ease,
+    background 0.15s ease;
+  box-shadow: var(--hp-node-shadow, 0 2px 6px rgba(15, 23, 42, 0.045), 0 8px 20px rgba(15, 23, 42, 0.03));
 }
 
 .hp-node:hover,
 .hp-node:focus-visible {
   outline: none;
-  border-color: var(--line);
+  transform: translateY(-1.5px);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: var(--hp-card-hi, var(--card-bg));
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .hp-node.selected {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), 0 6px 20px var(--accent-wash);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent), 0 8px 24px var(--accent-wash);
   background: var(--hp-card-hi, var(--card-bg));
 }
 
@@ -1218,11 +1246,29 @@ watch(
   color: var(--ink);
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   line-height: 1.3;
+}
+
+.nd-step {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2.5px 5px;
+  border-radius: 5px;
+  color: var(--ink-3);
+  background: var(--subtle-fill);
+  border: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+
+.hp-node.selected .nd-step {
+  color: var(--accent);
+  background: var(--accent-wash);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
 }
 
 .nd-name-muted {
@@ -1307,6 +1353,18 @@ watch(
   white-space: nowrap;
   flex-shrink: 0;
   font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nd-arr {
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.hp-node:hover .nd-arr {
+  transform: translateX(2px);
 }
 
 /* ── 终端卡片 ── */
@@ -1559,24 +1617,54 @@ watch(
   height: 26px;
   min-width: 28px;
   padding: 0 8px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--ink-2);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
+  font-weight: 500;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s, color 0.14s;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
 
 .hp-ctrl-btn:hover {
   background: var(--subtle-fill);
   color: var(--ink);
   border-color: transparent;
+}
+
+.hp-ctrl-toggle.on {
+  color: var(--ink);
+  background: var(--sunk);
+  border-color: var(--line-soft);
+  font-weight: 600;
+}
+
+.hp-ctrl-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--line-soft);
+  flex-shrink: 0;
+}
+
+.hp-ctrl-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  transition: background 0.15s, box-shadow 0.15s;
+}
+
+.hp-ctrl-dot.on {
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
 .hp-zoom-lbl {

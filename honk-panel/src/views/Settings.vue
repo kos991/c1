@@ -35,66 +35,6 @@ const router = useRouter()
 const auth = useAuthStore()
 const data = useDataStore()
 
-const DEBUG_STORAGE_KEY = 'honk_debug_mode'
-const DEBUG_ONLY_DRAWERS = new Set([
-  'host',
-  'general',
-  'dns',
-  'subscription',
-  'diagnostics',
-  'console',
-])
-
-function readInitialDebugMode() {
-  if (route.query?.debug === '1') {
-    try { sessionStorage.setItem(DEBUG_STORAGE_KEY, '1') } catch {}
-    return true
-  }
-  try { return sessionStorage.getItem(DEBUG_STORAGE_KEY) === '1' } catch { return false }
-}
-
-const debugMode = ref(readInitialDebugMode())
-
-let titleClickCount = 0
-let titleClickTimer = null
-function onTitleClick() {
-  titleClickCount += 1
-  if (titleClickTimer) clearTimeout(titleClickTimer)
-  titleClickTimer = setTimeout(() => { titleClickCount = 0 }, 2000)
-  if (titleClickCount >= 5) {
-    titleClickCount = 0
-    clearTimeout(titleClickTimer)
-    debugMode.value = !debugMode.value
-    try {
-      if (debugMode.value) sessionStorage.setItem(DEBUG_STORAGE_KEY, '1')
-      else sessionStorage.removeItem(DEBUG_STORAGE_KEY)
-    } catch {}
-    if (!debugMode.value && DEBUG_ONLY_DRAWERS.has(activeDrawer.value)) {
-      activeDrawer.value = ''
-    }
-    notify(debugMode.value ? '已解锁高级调试模式' : '已退出高级调试模式')
-  }
-}
-
-function exitDebugMode() {
-  debugMode.value = false
-  if (DEBUG_ONLY_DRAWERS.has(activeDrawer.value)) {
-    activeDrawer.value = ''
-  }
-  try { sessionStorage.removeItem(DEBUG_STORAGE_KEY) } catch {}
-  notify('已退出高级调试模式')
-}
-
-watch(
-  () => route.query?.debug,
-  (d) => {
-    if (d === '1') {
-      debugMode.value = true
-      try { sessionStorage.setItem(DEBUG_STORAGE_KEY, '1') } catch {}
-    }
-  }
-)
-
 const loading = ref(false)
 const saving = ref(false)
 const reloading = ref(false)
@@ -230,20 +170,7 @@ const topoRef = ref(null)
 const flowAnimEnabled = ref(true)
 const isFullscreen = ref(false)
 const cssFullscreenFallback = ref(false)
-const settingsViewMode = ref(route.query?.view === 'topo' || route.query?.client ? 'topology' : 'settings')
-const activeDrawer = ref(settingsViewMode.value === 'settings' ? 'basic' : '') // '' | 'basic' | 'host' | 'general' | 'dns' | 'subscription' | 'diagnostics' | 'console' | 'upgrade' | 'netbird' | 'trace'
-
-function switchSettingsViewMode(mode) {
-  settingsViewMode.value = mode
-  if (mode === 'settings') {
-    if (!activeDrawer.value || activeDrawer.value === 'trace') {
-      activeDrawer.value = 'basic'
-    }
-  } else {
-    activeDrawer.value = ''
-    nextTick(() => topoRef.value?.fitView?.())
-  }
-}
+const activeDrawer = ref('') // '' | 'basic' | 'host' | 'general' | 'dns' | 'subscription' | 'diagnostics' | 'console' | 'upgrade' | 'netbird' | 'trace'
 const generalSubTab = ref('runtime') // 'runtime' | 'upgrade'
 const tracedClientIp = ref('')
 const reverseEgress = ref('')
@@ -2720,12 +2647,12 @@ const activeNodeDisplayName = computed(() => {
   return formatNodeDisplayName(node.name)
 })
 
+const BASIC_GROUP_DRAWERS = new Set(['basic', 'console', 'diagnostics'])
+const isBasicGroupActive = computed(() => BASIC_GROUP_DRAWERS.has(activeDrawer.value))
+
 function openDrawer(tabId, opts = {}) {
   if (!tabId) return
   const target = LEGACY_CONSOLE_TABS.has(tabId) ? 'console' : tabId
-  if (DEBUG_ONLY_DRAWERS.has(target) && !debugMode.value) {
-    return
-  }
   if (target !== 'trace') {
     tracedClientIp.value = ''
     reverseEgress.value = ''
@@ -2742,12 +2669,24 @@ function openDrawer(tabId, opts = {}) {
   }
 }
 
+function toggleDrawer(tabId) {
+  if (!tabId) return
+  if (tabId === 'basic' && isBasicGroupActive.value) {
+    closeDrawer()
+    return
+  }
+  if (activeDrawer.value === tabId) {
+    closeDrawer()
+    return
+  }
+  openDrawer(tabId)
+}
+
 watch(
   () => route.query?.tab,
   (t) => {
     if (!t) return
-    const key = String(t)
-    openDrawer(key)
+    openDrawer(String(t))
   },
   { immediate: true }
 )
@@ -2756,7 +2695,6 @@ watch(
   () => route.query?.client,
   (ip) => {
     if (!ip) return
-    settingsViewMode.value = 'topology'
     handleTraceClient(String(ip))
   },
   { immediate: true }
@@ -2767,9 +2705,7 @@ function closeDrawer() {
     tracedClientIp.value = ''
     reverseEgress.value = ''
   }
-  if (settingsViewMode.value === 'topology') {
-    activeDrawer.value = ''
-  }
+  activeDrawer.value = ''
 }
 
 function handleTopologyNavigate(tabId) {
@@ -3133,10 +3069,6 @@ onUnmounted(() => {
   abortSystemLogFetch()
   stopKernelUpgradePolling()
   stopNetworkCountdown()
-  if (titleClickTimer) {
-    clearTimeout(titleClickTimer)
-    titleClickTimer = null
-  }
   if (sysLogCopyTimer) {
     clearTimeout(sysLogCopyTimer)
     sysLogCopyTimer = null
@@ -3148,9 +3080,9 @@ onUnmounted(() => {
   <div
     ref="appEl"
     class="content st-page st-topo-page hp-app"
-    :class="{ 'is-css-fullscreen': cssFullscreenFallback, 'is-settings-mode': settingsViewMode === 'settings' }"
+    :class="{ 'is-css-fullscreen': cssFullscreenFallback }"
   >
-    <!-- UniFi 风格单行紧凑顶栏 -->
+    <!-- UniFi 风格单行悬浮玻璃顶栏 -->
     <header class="page-head st-page-head">
       <div class="head-left st-page-head-l">
         <div class="title-row">
@@ -3160,6 +3092,17 @@ onUnmounted(() => {
             <span>{{ isSuspended ? '代理已挂起' : '运行中' }}</span>
             <span v-if="uptimeText !== '—'" class="st-status-uptime mono">· {{ uptimeText }}</span>
           </span>
+          <button
+            type="button"
+            class="st-host-chip mono"
+            :class="{ active: activeDrawer === 'host' }"
+            :title="`CPU ${cpuPctText} (${cpuSubText}) · ${memSubText} · 点击打开宿主机与内核调优`"
+            @click="toggleDrawer('host')"
+          >
+            <span>CPU <strong>{{ cpuPctText }}</strong></span>
+            <span class="st-host-chip-sep">·</span>
+            <span><strong>{{ hostMemChipText }}</strong></span>
+          </button>
           <span v-if="tracePillText" class="hp-trace-pill show">
             <span class="mono">{{ tracePillText }}</span>
             <button
@@ -3173,78 +3116,69 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="st-mode-capsule" role="tablist" aria-label="设置视图模式">
-        <button
-          type="button"
-          class="st-mode-item"
-          :class="{ active: settingsViewMode === 'settings' }"
-          @click="switchSettingsViewMode('settings')"
-        >系统配置</button>
-        <button
-          type="button"
-          class="st-mode-item"
-          :class="{ active: settingsViewMode === 'topology' }"
-          @click="switchSettingsViewMode('topology')"
-        >流量拓扑</button>
-      </div>
-
       <div class="page-actions st-page-actions">
         <button
           v-if="sysNetworkPending"
           type="button"
           class="st-btn st-head-btn warn-btn mono"
           title="点击查看网络变更确认倒计时"
-          @click="switchSettingsViewMode('settings'); openDrawer('basic')"
+          @click="openDrawer('basic')"
         >
           <span>待确认网络变更 · {{ sysNetworkRemainingSec }}s</span>
         </button>
-        <button
-          type="button"
-          class="st-btn st-head-btn"
-          :disabled="loading"
-          @click="loadAll"
-        >{{ loading ? '刷新中…' : '刷新' }}</button>
+
+        <div class="st-action-dock" role="toolbar" aria-label="网关全局面板">
+          <button
+            type="button"
+            class="st-dock-btn"
+            :class="{ active: isBasicGroupActive }"
+            @click="toggleDrawer('basic')"
+          >
+            <span>常规网络</span>
+          </button>
+          <button
+            type="button"
+            class="st-dock-btn"
+            :class="{ active: activeDrawer === 'netbird' }"
+            @click="toggleDrawer('netbird')"
+          >
+            <span>组网</span>
+          </button>
+          <button
+            type="button"
+            class="st-dock-btn"
+            :class="{ active: activeDrawer === 'upgrade', 'has-updates': upgradeSummary.totalUpdates > 0 }"
+            @click="toggleDrawer('upgrade')"
+          >
+            <span>升级</span>
+            <span v-if="upgradeSummary.totalUpdates > 0" class="st-ops-badge warn mono">
+              {{ upgradeSummary.totalUpdates }}
+            </span>
+          </button>
+          <span class="st-dock-sep" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="st-dock-btn st-dock-icon-btn"
+            :disabled="loading"
+            :title="loading ? '正在刷新状态…' : '刷新运行状态'"
+            aria-label="刷新运行状态"
+            @click="loadAll"
+          >
+            <svg viewBox="0 0 24 24" :class="{ spin: loading }" aria-hidden="true">
+              <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+              <path d="M20 5v6h-6" />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
 
-    <!-- 卡片化交互流量拓扑主舞台 / UniFi 双栏设置舞台 -->
-    <div class="st-canvas-wrap" :class="{ 'unifi-settings-stage': settingsViewMode === 'settings' }">
-      <!-- 左上角宿主机实时状态胶囊（仅拓扑模式显示） -->
-      <button
-        v-if="settingsViewMode === 'topology'"
-        type="button"
-        class="st-host-hud mono"
-        :class="{ active: activeDrawer === 'host' }"
-        :title="`CPU ${cpuPctText} (${cpuSubText}) · ${memSubText} · 点击进入宿主机调优`"
-        @click="openDrawer('host')"
-      >
-        <i class="dot" :class="{ warn: isSuspended }"></i>
-        <span>HOST · CPU <strong>{{ cpuPctText }}</strong> · <strong>{{ hostMemChipText }}</strong></span>
-      </button>
-
-      <!-- 右上角轻量画布控制（仅拓扑模式且抽屉收起时显示） -->
-      <div v-if="settingsViewMode === 'topology'" v-show="!activeDrawer" class="st-canvas-actions">
-        <button
-          type="button"
-          class="st-hud-btn"
-          :class="{ active: flowAnimEnabled }"
-          title="切换拓扑实时光束动画"
-          @click="flowAnimEnabled = !flowAnimEnabled"
-        >流向动效</button>
-        <button
-          type="button"
-          class="st-hud-btn"
-          :class="{ active: isFullscreen }"
-          title="全屏查看拓扑"
-          @click="toggleFullscreen"
-        >{{ isFullscreen ? '退出全屏' : '全屏' }}</button>
-      </div>
-
+    <!-- 全画布流量拓扑主舞台 + 右侧 UniFi 悬浮属性检查器 -->
+    <div class="st-canvas-wrap">
       <!-- 浮动操作提示条 -->
       <div v-if="msg" class="hp-toast show" :class="msgKind" role="status">{{ msg }}</div>
 
       <TrafficFlowTopology
-        v-if="settingsViewMode === 'topology'"
         ref="topoRef"
         :runtime-info="runtimeInfo"
         :tune-data="sysTune"
@@ -3270,74 +3204,35 @@ onUnmounted(() => {
         :geo-updated="geoUpdated"
         :is-suspended="isSuspended"
         :mistgate-configured="mistgateConfigured"
+        :is-fullscreen="isFullscreen"
         @navigate="handleTopologyNavigate"
         @route="(path) => router.push(path)"
         @trace-client="handleTraceClient"
         @reverse-egress="handleReverseEgress"
         @clear-focus="handleClearFocus"
         @canvas-blank-click="handleCanvasBlankClick"
+        @toggle-flow="flowAnimEnabled = !flowAnimEnabled"
+        @toggle-fullscreen="toggleFullscreen"
       />
 
-      <!-- UniFi 风格左侧分类导航（仅系统配置模式显示） -->
-      <nav v-if="settingsViewMode === 'settings'" class="unifi-settings-nav" aria-label="系统设置分类">
-        <div class="unifi-nav-group">
-          <div class="unifi-nav-title">基础设置</div>
-          <button type="button" :class="{ on: activeDrawer === 'basic' }" @click="openDrawer('basic')">
-            <span>常规与网络</span>
-          </button>
-          <button type="button" :class="{ on: activeDrawer === 'netbird' }" @click="openDrawer('netbird')">
-            <span>NetBird 组网</span>
-          </button>
-          <button type="button" :class="{ on: activeDrawer === 'upgrade' }" @click="openDrawer('upgrade')">
-            <span>组件升级</span>
-            <span v-if="upgradeSummary.totalUpdates > 0" class="st-ops-badge warn mono">{{ upgradeSummary.totalUpdates }}</span>
-          </button>
-        </div>
-
-        <div class="unifi-nav-group">
-          <div class="unifi-nav-title">高级运维</div>
-          <button type="button" :class="{ on: activeDrawer === 'host' }" @click="openDrawer('host')">
-            <span>宿主机调优</span>
-            <span v-if="hostKernelHasUpdate || kernelJob?.running" class="hp-mini-dot"></span>
-          </button>
-          <button type="button" :class="{ on: activeDrawer === 'general' }" @click="openDrawer('general')">
-            <span>数据面内核</span>
-            <span v-if="upgradeSummary.coreHasUpdate || upgradeSummary.geoHasUpdate || changedCount > 0" class="hp-mini-dot"></span>
-          </button>
-          <button type="button" :class="{ on: activeDrawer === 'dns' }" @click="openDrawer('dns')">
-            <span>DNS 引擎</span>
-            <span v-if="upgradeSummary.dnsNodeNeedsAttention" class="hp-mini-dot"></span>
-          </button>
-          <button type="button" :class="{ on: activeDrawer === 'subscription' }" @click="openDrawer('subscription')">
-            <span>出站与订阅</span>
-          </button>
-          <button type="button" :class="{ on: activeDrawer === 'diagnostics' }" @click="openDrawer('diagnostics')">
-            <span>日志与诊断</span>
-            <span v-if="logConnected && !logPaused" class="hp-live-dot"></span>
-          </button>
-          <button type="button" :class="{ on: activeDrawer === 'console' }" @click="openDrawer('console')">
-            <span>备份与维护</span>
-          </button>
-        </div>
-      </nav>
-
-      <!-- 右侧配置面板（拓扑模式下为悬浮抽屉，系统配置模式下为宽敞主面板） -->
+      <!-- 右侧 UniFi 风格悬浮属性面板 (Property Inspector) -->
       <transition name="hp-drawer-slide">
         <aside
-          v-if="activeDrawer || settingsViewMode === 'settings'"
+          v-if="activeDrawer"
           class="st-drawer hp-drawer"
-          :class="{ 'is-unifi-inline': settingsViewMode === 'settings' }"
           role="complementary"
           :aria-label="drawerMeta.title"
         >
         <header class="st-drawer-head">
-          <h2>{{ drawerMeta.title }}</h2>
+          <div class="st-drawer-head-main">
+            <span v-if="drawerMeta.step" class="st-drawer-step mono">{{ drawerMeta.step }}</span>
+            <h2>{{ drawerMeta.title }}</h2>
+          </div>
           <button
-            v-if="settingsViewMode === 'topology'"
             type="button"
             class="st-drawer-close"
-            title="关闭抽屉 (Esc)"
-            aria-label="关闭抽屉"
+            title="关闭面板 (Esc)"
+            aria-label="关闭面板"
             @click="closeDrawer"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -3347,6 +3242,45 @@ onUnmounted(() => {
         </header>
 
         <div class="st-drawer-body">
+          <!-- 常规网络组统一分段页签：常规与网络 / 维护与备份 / 日志与诊断 -->
+          <div
+            v-if="isBasicGroupActive"
+            class="st-drawer-subtabs st-drawer-subtabs-3 st-basic-subtabs"
+            role="tablist"
+            aria-label="常规网络分区"
+          >
+            <button
+              type="button"
+              role="tab"
+              class="st-drawer-subtab"
+              :class="{ active: activeDrawer === 'basic' }"
+              :aria-selected="activeDrawer === 'basic'"
+              @click="openDrawer('basic')"
+            >
+              <span>常规与网络</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="st-drawer-subtab"
+              :class="{ active: activeDrawer === 'console' }"
+              :aria-selected="activeDrawer === 'console'"
+              @click="openDrawer('console')"
+            >
+              <span>维护与备份</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="st-drawer-subtab"
+              :class="{ active: activeDrawer === 'diagnostics' }"
+              :aria-selected="activeDrawer === 'diagnostics'"
+              @click="openDrawer('diagnostics')"
+            >
+              <span>日志与诊断</span>
+              <span v-if="logConnected && !logPaused" class="hp-live-dot"></span>
+            </button>
+          </div>
     <!-- 抽屉 02：数据面内核（运行参数 + 组件升级子页签） -->
     <div
       v-if="activeDrawer === 'general'"
@@ -4532,43 +4466,19 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <!-- 抽屉：维护与控制台（网络地址 + 系统维护 + 界面偏好 + 账号会话） -->
+    <!-- 抽屉：维护与备份（统一原生分组风格） -->
     <div
       v-else-if="activeDrawer === 'console'"
       id="st-panel-console"
-      class="st-console-grid"
+      class="st-native-stack"
     >
-      <NetworkAddressCard
-        :sys-available="sysAvailable"
-        :network-info="sysNetwork"
-        :loading="sysLoading"
-        :pending="sysNetworkPending"
-        :remaining-sec="sysNetworkRemainingSec"
-        :confirm-url="sysNetworkConfirmUrl"
-        @applied="handleNetworkApplied"
-        @confirmed="handleNetworkConfirmed"
-        @rolled-back="handleNetworkRolledBack"
-        @refresh="refreshSysNetworkOnly"
-      />
-
-      <section class="st-card st-maint-card">
-        <div class="st-card-head">
-          <div>
-            <h2>系统维护</h2>
-            <p>服务热重载、代理启停、引擎重启与配置备份导出</p>
-          </div>
+      <div class="st-native-section">
+        <div class="st-native-group-head">
+          <span class="st-native-group-title">核心服务运维</span>
           <span
             v-if="sysAvailable"
-            class="st-chip mono"
-            :class="
-              !sysServiceState
-                ? ''
-                : !sysServiceState.available
-                  ? 'warn'
-                  : sysServiceState.active
-                    ? 'ok-chip'
-                    : 'bad-chip'
-            "
+            class="st-native-head-note mono"
+            :class="sysServiceState?.active ? 'ok-text' : sysServiceState && !sysServiceState.active ? 'warn' : ''"
           >
             {{
               !sysServiceState
@@ -4579,162 +4489,101 @@ onUnmounted(() => {
             }}
           </span>
         </div>
-
-        <div class="st-act">
-          <div class="st-act-head">
-            <div class="ico"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 4v5h-5" /></svg></div>
-            <div class="st-meta">
-              <div class="t">服务控制</div>
-              <div class="d">
-                <template v-if="sysAvailable && sysServiceState?.unit">
-                  <code>{{ sysServiceState.unit }}</code>
-                  <template v-if="sysServiceState.main_pid"> · PID <span class="mono">{{ sysServiceState.main_pid }}</span></template>
-                  · 重新挂载 eBPF 程序、挂起恢复或重启核心引擎
-                </template>
-                <template v-else>重新挂载 eBPF 程序，或挂起 / 恢复转发</template>
-              </div>
+        <div class="st-native-group">
+          <div class="st-native-row">
+            <div class="st-native-row-left">
+              <span class="st-native-label">配置热重载</span>
+              <span class="st-native-meta">重新挂载 eBPF 分流程序与配置快照</span>
+            </div>
+            <div class="st-native-row-right">
+              <button type="button" class="st-native-btn" :disabled="reloading" @click="doReload">
+                {{ reloading ? '重载中…' : '热重载配置' }}
+              </button>
             </div>
           </div>
-          <div class="st-act-btns">
-            <button class="st-btn" :disabled="reloading" @click="doReload">{{ reloading ? '重载中…' : '热重载配置' }}</button>
-            <button
-              class="st-btn"
-              :class="isSuspended ? 'primary' : 'warn-btn'"
-              :disabled="togglingLifecycle || !operationsAvailable"
-              :title="!operationsAvailable ? '当前内核能力声明不支持运维操作' : ''"
-              @click="doToggleLifecycle"
-            >
-              {{
-                togglingLifecycle
-                  ? (isSuspended ? '恢复中…' : '挂起中…')
-                  : (isSuspended ? '恢复代理' : '挂起代理')
-              }}
-            </button>
-            <button
-              v-if="sysAvailable"
-              type="button"
-              class="st-btn warn-btn"
-              :disabled="Boolean(sysServiceAction) || (sysServiceState && !sysServiceState.available)"
-              @click="doSysService('restart')"
-            >
-              {{ sysServiceAction === 'restart' ? '重启中…' : '重启引擎' }}
-            </button>
-          </div>
-        </div>
 
-        <div class="st-act">
-          <div class="st-act-head">
-            <div class="ico"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" /></svg></div>
-            <div class="st-meta">
-              <div class="t">配置备份导出</div>
-              <div class="d">
-                {{ sysAvailable ? '打包下载宿主机完整配置目录 (.tar.gz) 归档' : '导出当前配置为 JSON 备份快照' }}
-              </div>
+          <div class="st-native-row">
+            <div class="st-native-row-left">
+              <span class="st-native-label">转发旁路挂起</span>
+              <span class="st-native-meta">{{ isSuspended ? '当前已挂起（局域网流量直连放行）' : '临时挂起透明代理以排查链路' }}</span>
             </div>
-          </div>
-          <div class="st-act-btns">
-            <button
-              v-if="sysAvailable"
-              type="button"
-              class="st-btn"
-              :disabled="sysBackingUp"
-              @click="doDownloadSysBackup"
-            >
-              {{ sysBackingUp ? '打包中…' : '导出配置归档 (.tar.gz)' }}
-            </button>
-            <button
-              v-else
-              type="button"
-              class="st-btn"
-              :disabled="exportingCfg"
-              @click="doExportConfig"
-            >
-              {{ exportingCfg ? '导出中…' : '导出配置快照' }}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <div class="st-col">
-        <section class="st-card st-pref-card">
-        <div class="st-card-head">
-          <div><h2>界面偏好</h2><p>自定义控制台名称、外观主题与显示密度</p></div>
-        </div>
-        <div class="st-row">
-          <div class="st-meta">
-            <div class="t">控制台名称</div>
-            <div class="d">网页标题与概览顶栏名称（留空恢复默认 <code>honk 控制台</code>）</div>
-          </div>
-          <div class="st-ctrl console-name-ctrl-inline">
-            <input
-              v-model="consoleNameDraft"
-              type="text"
-              class="st-input console-name-input"
-              placeholder="honk 控制台"
-              maxlength="48"
-              aria-label="控制台名称"
-              @keydown.enter.prevent="applyConsoleTitle"
-            />
-            <button
-              type="button"
-              class="st-btn primary"
-              :disabled="savingTitle"
-              @click="applyConsoleTitle"
-            >{{ savingTitle ? '保存中…' : '保存' }}</button>
-          </div>
-        </div>
-        <div class="st-row pref-row">
-          <div class="st-meta">
-            <div class="t">外观主题</div>
-            <div class="d">深色模式与白天浅色主题切换</div>
-          </div>
-          <div class="st-ctrl">
-            <div class="seg" role="radiogroup" aria-label="外观主题">
+            <div class="st-native-row-right">
               <button
                 type="button"
-                :class="{ on: theme === 'dark' }"
-                @click="setTheme('dark')"
-              >深色</button>
+                class="st-native-btn"
+                :class="isSuspended ? 'primary' : ''"
+                :disabled="togglingLifecycle || !operationsAvailable"
+                :title="!operationsAvailable ? '当前内核能力声明不支持运维操作' : ''"
+                @click="doToggleLifecycle"
+              >
+                {{
+                  togglingLifecycle
+                    ? (isSuspended ? '恢复中…' : '挂起中…')
+                    : (isSuspended ? '恢复代理' : '挂起代理')
+                }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="sysAvailable" class="st-native-row">
+            <div class="st-native-row-left">
+              <span class="st-native-label">重启核心进程</span>
+              <span class="st-native-meta mono">
+                {{ sysServiceState?.unit || 'honk-core.service' }}<template v-if="sysServiceState?.main_pid"> · PID {{ sysServiceState.main_pid }}</template>
+              </span>
+            </div>
+            <div class="st-native-row-right">
               <button
                 type="button"
-                :class="{ on: theme === 'light' }"
-                @click="setTheme('light')"
-              >白天</button>
+                class="st-native-btn danger"
+                :disabled="Boolean(sysServiceAction) || (sysServiceState && !sysServiceState.available)"
+                @click="doSysService('restart')"
+              >
+                {{ sysServiceAction === 'restart' ? '重启中…' : '重启引擎' }}
+              </button>
             </div>
           </div>
         </div>
-        <div class="st-row tight">
-          <div class="st-meta">
-            <div class="t">紧凑视图</div>
-            <div class="d">减小表格行高与卡片留白间距</div>
-          </div>
-          <label class="sw">
-            <input v-model="compactView" type="checkbox" @change="toggleCompact" />
-            <span class="track"></span>
-          </label>
-        </div>
-        </section>
+      </div>
 
-        <section class="st-card st-session-card">
-        <div class="st-card-head">
-          <div><h2>账号会话</h2><p>当前控制台登录凭据与网关连接</p></div>
+      <div class="st-native-section">
+        <div class="st-native-group-head">
+          <span class="st-native-group-title">配置备份导出</span>
         </div>
-        <dl class="st-kv">
-          <div><dt>账号</dt><dd class="mono strong">{{ auth.username || 'admin' }}</dd></div>
-          <div><dt>网关</dt><dd class="mono">{{ auth.origin }}</dd></div>
-          <div><dt>鉴权</dt><dd>Password Auth</dd></div>
-        </dl>
-        <div class="st-session-foot">
-          <button class="st-btn danger" @click="doLogout">
-            <svg viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" /><path d="M10 8l-4 4 4 4M6 12h9" /></svg>
-            退出登录
-          </button>
+        <div class="st-native-group">
+          <div class="st-native-row">
+            <div class="st-native-row-left">
+              <span class="st-native-label">{{ sysAvailable ? '完整配置归档' : '配置快照导出' }}</span>
+              <span class="st-native-meta">
+                {{ sysAvailable ? '打包下载宿主机配置目录 (.tar.gz)' : '导出当前运行配置为 JSON 快照' }}
+              </span>
+            </div>
+            <div class="st-native-row-right">
+              <button
+                v-if="sysAvailable"
+                type="button"
+                class="st-native-btn primary"
+                :disabled="sysBackingUp"
+                @click="doDownloadSysBackup"
+              >
+                {{ sysBackingUp ? '打包中…' : '导出 .tar.gz' }}
+              </button>
+              <button
+                v-else
+                type="button"
+                class="st-native-btn primary"
+                :disabled="exportingCfg"
+                @click="doExportConfig"
+              >
+                {{ exportingCfg ? '导出中…' : '导出快照' }}
+              </button>
+            </div>
+          </div>
         </div>
-        </section>
       </div>
     </div>
 
-    <!-- 抽屉：常规设置（网关运行控制、控制台名称与会话，对齐升级中心原生分组风格） -->
+    <!-- 抽屉：常规与网络（网关服务、IP/网关、外观与会话） -->
     <div
       v-else-if="activeDrawer === 'basic'"
       id="st-panel-basic"
@@ -4743,7 +4592,7 @@ onUnmounted(() => {
       <div class="st-native-section">
         <div class="st-native-group-head">
           <span class="st-native-group-title">网关服务</span>
-          <span class="st-native-head-note" :class="isSuspended ? 'warn' : ''">
+          <span class="st-native-head-note" :class="isSuspended ? 'warn' : 'ok-text'">
             {{ isSuspended ? '已挂起' : '运行中' }}
           </span>
         </div>
@@ -4751,7 +4600,7 @@ onUnmounted(() => {
           <div class="st-native-row">
             <div class="st-native-row-left">
               <span class="st-native-label">转发状态</span>
-              <span class="st-native-meta">{{ isSuspended ? '代理已挂起（直连放行）' : '代理转发运行中' }}</span>
+              <span class="st-native-meta">{{ isSuspended ? '代理已挂起（直连放行）' : '透明代理转发运行中' }}</span>
             </div>
             <div class="st-native-row-right">
               <button
@@ -4782,7 +4631,7 @@ onUnmounted(() => {
           <div v-if="runtimeModeSupported" class="st-native-row">
             <div class="st-native-row-left">
               <span class="st-native-label">运行模式</span>
-              <span class="st-native-meta">切换网关全局代理/分流模式</span>
+              <span class="st-native-meta">全局分流策略切换</span>
             </div>
             <div class="st-native-row-right">
               <div class="seg" role="radiogroup" aria-label="运行模式">
@@ -4827,8 +4676,7 @@ onUnmounted(() => {
               <input
                 v-model="consoleNameDraft"
                 type="text"
-                class="st-native-num"
-                style="width: 128px; text-align: left;"
+                class="st-native-text-input"
                 placeholder="honk 控制台"
                 maxlength="48"
                 aria-label="控制台名称"
@@ -4845,14 +4693,39 @@ onUnmounted(() => {
 
           <div class="st-native-row">
             <div class="st-native-row-left">
+              <span class="st-native-label">外观主题</span>
+              <span class="st-native-meta">深色与浅色界面切换</span>
+            </div>
+            <div class="st-native-row-right">
+              <div class="seg" role="radiogroup" aria-label="外观主题">
+                <button
+                  type="button"
+                  :class="{ on: theme === 'dark' }"
+                  @click="setTheme('dark')"
+                >深色</button>
+                <button
+                  type="button"
+                  :class="{ on: theme === 'light' }"
+                  @click="setTheme('light')"
+                >白天</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-native-row">
+            <div class="st-native-row-left">
               <span class="st-native-label">紧凑视图</span>
               <span class="st-native-meta">减小列表行高与卡片留白</span>
             </div>
             <div class="st-native-row-right">
-              <label class="sw">
-                <input v-model="compactView" type="checkbox" @change="toggleCompact" />
-                <span class="track"></span>
-              </label>
+              <input
+                v-model="compactView"
+                type="checkbox"
+                class="drawer-switch"
+                role="switch"
+                aria-label="紧凑视图"
+                @change="toggleCompact"
+              />
             </div>
           </div>
         </div>
@@ -7597,59 +7470,118 @@ html[data-theme="light"] .st-head-btn {
   background: color-mix(in srgb, var(--warn) 8%, var(--btn-bg));
 }
 
-.st-host-hud {
-  position: absolute;
-  top: 54px;
-  left: 20px;
-  z-index: 20;
+.st-host-chip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 10px;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
   background: var(--card-bg);
   border: 1px solid var(--line-soft);
   box-shadow: var(--card-shadow);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   line-height: 1;
   color: var(--ink-2);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s, border-color 0.14s, color 0.14s;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.st-host-hud strong {
+.st-host-chip strong {
   color: var(--ink);
   font-weight: 600;
 }
 
-.st-host-hud .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 75%, transparent);
-  flex-shrink: 0;
+.st-host-chip-sep {
+  color: var(--ink-3);
 }
 
-.st-host-hud .dot.warn {
-  background: var(--warn);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 75%, transparent);
-}
-
-.st-host-hud:hover {
+.st-host-chip:hover {
   background: var(--btn-hover);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--ink);
 }
 
-.st-host-hud.active {
+.st-host-chip.active {
   background: var(--accent-wash);
   border-color: color-mix(in srgb, var(--accent) 52%, transparent);
   color: var(--hp-proxy-ink);
+}
+
+.st-action-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--card-shadow);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.st-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.st-dock-btn:hover:not(:disabled):not(.active) {
+  background: var(--subtle-fill);
+  color: var(--ink);
+}
+
+.st-dock-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.st-dock-btn.has-updates:not(.active) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+}
+
+.st-dock-sep {
+  width: 1px;
+  height: 15px;
+  margin: 0 2px;
+  background: var(--line-soft);
+  flex-shrink: 0;
+}
+
+.st-dock-icon-btn {
+  width: 28px;
+  padding: 0;
+}
+
+.st-dock-icon-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .hp-live-dot {
@@ -7670,181 +7602,6 @@ html[data-theme="light"] .st-head-btn {
   flex-shrink: 0;
 }
 
-/* ── 隐藏调试工具栏 & 画布顶部控制 ── */
-.st-head-btn.debug-badge {
-  color: var(--hp-dns-ink);
-  border-color: color-mix(in srgb, var(--warn) 46%, transparent);
-  background: var(--hp-dns-soft);
-  font-weight: 600;
-}
-
-.st-head-btn.debug-badge:hover {
-  border-color: var(--warn);
-  color: var(--hp-dns-ink);
-}
-
-.st-debug-bar {
-  position: relative;
-  z-index: 21;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  margin: 52px 20px 6px;
-  border-radius: 10px;
-  border: 1px dashed color-mix(in srgb, var(--warn) 45%, var(--line));
-  background: color-mix(in srgb, var(--warn) 6%, var(--card-bg));
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
-.st-page.has-debug-bar .st-host-hud {
-  top: 12px;
-}
-
-.st-debug-tag {
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  padding: 2px 7px;
-  border-radius: 5px;
-  color: var(--hp-dns-ink);
-  background: var(--hp-dns-soft);
-  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
-  flex-shrink: 0;
-}
-
-.st-debug-list {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.st-debug-list::-webkit-scrollbar {
-  display: none;
-}
-
-.st-debug-list button {
-  background: transparent;
-  border: 1px solid transparent;
-  font-size: var(--fs-sm);
-  line-height: 1.35;
-  color: var(--ink-2);
-  padding: 5px 11px;
-  border-radius: 7px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
-}
-
-.st-debug-list button:hover:not(.on) {
-  background: var(--subtle-fill);
-  color: var(--ink);
-}
-
-.st-debug-list button.on {
-  background: var(--card-bg);
-  border-color: var(--line);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: var(--card-shadow);
-}
-
-.st-debug-list button .step {
-  font-family: var(--mono);
-  font-size: var(--fs-2xs);
-  color: var(--ink-3);
-  font-weight: 600;
-}
-
-.st-debug-list button.on .step {
-  color: var(--accent);
-}
-
-.st-debug-exit {
-  flex: 0 0 auto;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 7px;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line));
-  background: var(--btn-bg);
-  color: var(--ink-2);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.st-debug-exit:hover {
-  border-color: var(--warn);
-  color: var(--ink);
-  background: var(--btn-hover);
-}
-
-.st-host-hud.is-readonly {
-  cursor: default;
-}
-
-.st-host-hud.is-readonly:hover {
-  background: var(--card-bg);
-  border-color: var(--line-soft);
-  color: var(--ink-2);
-}
-
-.st-canvas-actions {
-  position: absolute;
-  top: 72px;
-  right: 20px;
-  z-index: 20;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.st-hud-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 9px;
-  background: var(--card-bg);
-  border: 1px solid var(--line-soft);
-  box-shadow: var(--card-shadow);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  line-height: 1;
-  color: var(--ink-2);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s, border-color 0.14s, color 0.14s;
-}
-
-.st-hud-btn:hover {
-  background: var(--btn-hover);
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  color: var(--ink);
-}
-
-.st-hud-btn.active {
-  background: var(--accent-wash);
-  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
-  color: var(--hp-proxy-ink);
-  font-weight: 600;
-}
-
 /* ── 全屏背景化拓扑主舞台 ── */
 .st-canvas-wrap {
   flex: 1 1 auto;
@@ -7858,7 +7615,7 @@ html[data-theme="light"] .st-head-btn {
   box-shadow: none;
 }
 
-/* 浮动提示条（fixed 确保滚动到常规设置区域时依然可见） */
+/* 浮动提示条 */
 .hp-toast {
   position: fixed;
   top: 18px;
@@ -7866,7 +7623,7 @@ html[data-theme="light"] .st-head-btn {
   transform: translateX(-50%);
   z-index: 300;
   padding: 8px 14px;
-  border-radius: 8px;
+  border-radius: 9px;
   font-size: var(--fs-sm);
   background: var(--panel-solid);
   border: 1px solid color-mix(in srgb, var(--ok) 48%, transparent);
@@ -7887,22 +7644,26 @@ html[data-theme="light"] .st-head-btn {
   color: var(--hp-dns-ink);
 }
 
-/* ── 右侧悬浮滑出抽屉（460px，原生系统设置风格） ── */
+/* ── 右侧 UniFi 风格悬浮属性面板 (Property Inspector) ── */
 .st-drawer.hp-drawer {
   position: absolute;
-  top: 66px;
-  right: 16px;
-  bottom: 16px;
-  width: 460px;
-  max-width: calc(100vw - 32px);
+  top: 56px;
+  right: 14px;
+  bottom: 14px;
+  width: 452px;
+  max-width: calc(100vw - 28px);
   z-index: 26;
   display: flex;
   flex-direction: column;
   background: var(--panel-solid);
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
   box-shadow: var(--shadow-elevated);
   overflow: hidden;
+}
+
+html[data-theme="light"] .st-drawer.hp-drawer {
+  border-color: var(--line-soft);
 }
 
 .st-drawer-head {
@@ -7915,10 +7676,29 @@ html[data-theme="light"] .st-head-btn {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 16px;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--line-soft);
   background: var(--panel-solid);
-  backdrop-filter: none;
+}
+
+.st-drawer-head-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.st-drawer-step {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 5px;
+  color: var(--accent);
+  background: var(--accent-wash);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .st-drawer-head h2 {
@@ -7934,10 +7714,10 @@ html[data-theme="light"] .st-head-btn {
 
 .st-drawer-close {
   flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-3);
@@ -7969,11 +7749,19 @@ html[data-theme="light"] .st-head-btn {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 12px 16px 64px;
+  padding: 14px 16px 64px;
   font-size: var(--fs-base);
   line-height: 1.45;
-  background: var(--ground);
+  background: color-mix(in srgb, var(--surface) 55%, var(--ground));
   -webkit-overflow-scrolling: touch;
+}
+
+html[data-theme="light"] .st-drawer-body {
+  background: #f6f8fb;
+}
+
+.st-basic-subtabs {
+  margin-bottom: 14px;
 }
 
 .st-drawer-body::-webkit-scrollbar {
@@ -7981,163 +7769,8 @@ html[data-theme="light"] .st-head-btn {
 }
 
 .st-drawer-body::-webkit-scrollbar-thumb {
-  background: var(--line);
+  background: color-mix(in srgb, var(--ink-3) 34%, transparent);
   border-radius: 99px;
-}
-
-/* ── UniFi 风格系统配置模式（左栏导航 + 右栏宽敞表单） ── */
-.st-mode-capsule {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--sunk);
-  border: 1px solid var(--line-soft);
-  gap: 2px;
-  pointer-events: auto;
-}
-
-.st-mode-item {
-  height: 26px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.14s, color 0.14s;
-}
-
-.st-mode-item.active {
-  background: var(--accent);
-  color: #fff;
-  font-weight: 600;
-}
-
-.is-settings-mode .st-page-head {
-  position: relative;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line-soft);
-  pointer-events: auto;
-}
-
-.unifi-settings-stage {
-  display: flex;
-  flex-direction: row;
-  flex: 1 1 auto;
-  min-height: 0;
-  background: var(--ground);
-}
-
-.unifi-settings-nav {
-  width: 216px;
-  flex: 0 0 216px;
-  padding: 16px 12px;
-  border-right: 1px solid var(--line-soft);
-  background: var(--surface);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.unifi-nav-group {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.unifi-nav-title {
-  padding: 0 10px 4px;
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--ink-3);
-  text-transform: uppercase;
-}
-
-.unifi-settings-nav button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.14s, color 0.14s;
-}
-
-.unifi-settings-nav button:hover {
-  background: var(--subtle-fill);
-  color: var(--ink);
-}
-
-.unifi-settings-nav button.on {
-  background: var(--accent-wash);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.st-drawer.hp-drawer.is-unifi-inline {
-  position: static;
-  top: auto;
-  right: auto;
-  bottom: auto;
-  width: 100%;
-  max-width: 840px;
-  flex: 1 1 auto;
-  margin: 0 auto;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.st-drawer.hp-drawer.is-unifi-inline .st-drawer-head {
-  background: transparent;
-  padding: 18px 24px 10px;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.st-drawer.hp-drawer.is-unifi-inline .st-drawer-body {
-  padding: 16px 24px 64px;
-  background: transparent;
-}
-
-@media (max-width: 860px) {
-  .unifi-settings-stage {
-    flex-direction: column;
-  }
-  .unifi-settings-nav {
-    width: 100%;
-    flex: 0 0 auto;
-    flex-direction: row;
-    overflow-x: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--line-soft);
-    padding: 8px 12px;
-    gap: 12px;
-  }
-  .unifi-nav-group {
-    flex-direction: row;
-    align-items: center;
-  }
-  .unifi-nav-title {
-    display: none;
-  }
-  .unifi-settings-nav button {
-    width: auto;
-    white-space: nowrap;
-  }
 }
 
 /* 抽屉内部自适应单列流 */
@@ -8411,9 +8044,10 @@ html[data-theme="light"] .st-head-btn {
 }
 
 .st-native-group {
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--line-soft);
   background: var(--card-bg);
+  box-shadow: var(--card-shadow);
   overflow: hidden;
 }
 
@@ -8683,15 +8317,28 @@ html[data-theme="light"] .st-native-btn.primary:hover:not(:disabled) {
 
 .st-native-num {
   width: 76px;
-  height: 26px;
-  padding: 0 7px;
+  height: 28px;
+  padding: 0 8px;
   font-size: 12px;
   font-family: var(--mono);
   text-align: right;
   color: var(--ink);
   background: var(--input-bg);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 7px;
+}
+
+.st-native-text-input {
+  width: 136px;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  font-family: var(--sans);
+  text-align: left;
+  color: var(--ink);
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
 }
 
 .st-native-unit {

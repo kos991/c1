@@ -502,13 +502,15 @@ async function handleRollbackNow() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 2px;
+  padding: 0 4px;
+  min-height: 18px;
 }
 
 .net-head-badge {
   font-size: 11px;
   color: var(--ink-3);
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
 }
 
 .net-head-badge.ok-chip {
@@ -521,8 +523,9 @@ async function handleRollbackNow() {
 
 .net-group {
   border: 1px solid var(--line-soft);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--card-bg);
+  box-shadow: var(--card-shadow);
   overflow: hidden;
 }
 
@@ -531,7 +534,8 @@ async function handleRollbackNow() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
+  min-height: 40px;
+  padding: 8px 12px;
   border-top: 1px solid var(--line-soft);
 }
 
@@ -542,47 +546,53 @@ async function handleRollbackNow() {
 .net-row-left {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
 .net-label {
-  font-size: var(--fs-sm);
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink);
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .net-sub {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--ink-3);
   line-height: 1.35;
+  font-variant-numeric: tabular-nums;
 }
 
 .net-row-right {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .net-field {
-  width: 176px;
-  height: 32px;
+  width: 172px;
+  height: 30px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 7px;
   border: 1px solid var(--line);
   background: var(--input-bg);
   color: var(--ink);
-  font-size: 13px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   outline: none;
-  transition: border-color 0.14s, box-shadow 0.14s;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.net-field:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 
 .net-field:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .net-field.invalid {

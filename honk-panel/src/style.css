@@ -64,9 +64,10 @@
   --radius-sm: 8px;
   --r: 12px;
   --r-sm: 8px;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --sans: system-ui, -apple-system, 'Segoe UI', 'PingFang SC',
-    'Microsoft YaHei', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC',
+    'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
 
   /* Typography scale */
   --fs-2xs: 10.5px;
@@ -132,21 +133,21 @@
   --gold-ink: #a66b00;
 
   --card-bg: #ffffff;
-  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --card-shadow: 0 1px 3px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.025);
   --input-bg: #ffffff;
   --btn-bg: #ffffff;
-  --btn-hover: #f1f4f8;
+  --btn-hover: #f3f6fa;
   --subtle-fill: rgba(15, 23, 42, 0.04);
-  --subtle-hover: rgba(15, 23, 42, 0.08);
-  --badge-bg: #f1f4f8;
-  --row-hover: rgba(15, 23, 42, 0.03);
+  --subtle-hover: rgba(15, 23, 42, 0.075);
+  --badge-bg: #f1f5f9;
+  --row-hover: rgba(15, 23, 42, 0.026);
   --table-th-bg: #f8fafc;
   --switch-track: rgba(15, 23, 42, 0.16);
   --tooltip-bg: #ffffff;
-  --tooltip-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
-  --modal-mask: rgba(15, 23, 42, 0.42);
-  --shadow-elevated: 0 16px 40px rgba(15, 23, 42, 0.14);
-  --tip-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+  --tooltip-shadow: 0 6px 20px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --modal-mask: rgba(15, 23, 42, 0.36);
+  --shadow-elevated: 0 18px 44px rgba(15, 23, 42, 0.11), 0 2px 8px rgba(15, 23, 42, 0.05);
+  --tip-shadow: 0 6px 18px rgba(15, 23, 42, 0.10);
 }
 
 :root.compact {
@@ -278,6 +279,7 @@ input:focus,
 textarea:focus,
 select:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 textarea {
@@ -434,13 +436,17 @@ tr:last-child td {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--line);
-  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink-3) 36%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-3) 56%, transparent);
 }
 
 ::-webkit-scrollbar-track {
